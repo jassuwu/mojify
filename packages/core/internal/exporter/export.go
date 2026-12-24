@@ -209,6 +209,7 @@ func exportTimeBasedMedia(ctx context.Context, inputPath string, outputPath stri
 		AtSeconds:       options.AtSeconds,
 		HasDuration:     options.HasDuration,
 		DurationSeconds: options.DurationSeconds,
+		PictureSeconds:  progressDuration(info.DurationSeconds, options),
 	})
 	if err != nil {
 		return err
@@ -612,7 +613,7 @@ func progressDuration(sourceDuration float64, options Options) float64 {
 		}
 		return remaining
 	}
-	if options.HasDuration {
+	if options.HasDuration && (sourceDuration <= 0 || options.DurationSeconds < sourceDuration) {
 		return options.DurationSeconds
 	}
 	return sourceDuration

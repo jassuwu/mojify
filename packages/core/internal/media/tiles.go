@@ -32,6 +32,7 @@ func photoBrand(brand string) bool {
 }
 
 type streamGroupJSON struct {
+	ID          string          `json:"id"`
 	Type        string          `json:"type"`
 	Disposition dispositionJSON `json:"disposition"`
 	SideData    []sideDataJSON  `json:"side_data_list"`

@@ -144,7 +144,12 @@ func probePhoto(ctx context.Context, path string, args []string) (Info, error) {
 		}
 		return Info{}, err
 	}
-	return ParseProbeJSON(output)
+	var probe probeJSON
+	if err := json.Unmarshal(output, &probe); err != nil {
+		return Info{}, fmt.Errorf("parse ffprobe json: %w", err)
+	}
+	probe.turnTiles(path)
+	return probe.info()
 }
 
 func ffprobe(ctx context.Context, path string, args ...string) ([]byte, error) {
@@ -226,7 +231,10 @@ func ParseProbeJSON(data []byte) (Info, error) {
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return Info{}, fmt.Errorf("parse ffprobe json: %w", err)
 	}
+	return probe.info()
+}
 
+func (probe *probeJSON) info() (Info, error) {
 	hasAudio := false
 	for _, stream := range probe.Streams {
 		if stream.CodecType == "audio" {

@@ -101,7 +101,7 @@ func TestExportKeepsAllOfThePicture(t *testing.T) {
 		t.Skip("no ffmpeg")
 	}
 	dir := t.TempDir()
-	for _, seconds := range []string{"0.5", "3"} {
+	for _, seconds := range []string{"0.5", "3", "30"} {
 		in := filepath.Join(dir, "sound"+seconds+".mp4")
 		made, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=2",
 			"-f", "lavfi", "-i", "sine=d="+seconds, "-pix_fmt", "yuv420p", in).CombinedOutput()
@@ -111,7 +111,11 @@ func TestExportKeepsAllOfThePicture(t *testing.T) {
 		for _, name := range []string{"x.mp4", "x.mov", "x.webm"} {
 			out := filepath.Join(dir, seconds+name)
 			var said bytes.Buffer
-			if err := Export(context.Background(), in, out, &said, Options{Width: 160, HasDuration: true, DurationSeconds: 2}); err != nil {
+			options := Options{Width: 160, HasDuration: true, DurationSeconds: 2}
+			if seconds == "0.5" {
+				options.DurationSeconds = 60 // more than there is
+			}
+			if err := Export(context.Background(), in, out, &said, options); err != nil {
 				t.Errorf("%s with %s s of sound: %v", name, seconds, err)
 				continue
 			}

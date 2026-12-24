@@ -48,7 +48,13 @@ type RawVideoEncodeOptions struct {
 	AtSeconds       float64
 	HasDuration     bool
 	DurationSeconds float64
+	PictureSeconds  float64 // about how long the picture gets, 0 when nobody knows
 }
+
+// morePadding is how many seconds of silence go beyond where the picture should end, in case it ends later.
+// It has to be less than the 10 seconds that ffmpeg keeps back to see where the shortest stream ends. Silence
+// without an end runs ahead of that in ffmpeg 8, and the file gets seconds longer than its picture.
+const morePadding = 5
 
 const defaultMP4VideoPreset = "veryfast"
 
@@ -121,21 +127,25 @@ func RawVideoEncodeArgs(options RawVideoEncodeOptions) ([]string, error) {
 	}
 
 	// The picture says how long it gets: sound that ends sooner goes on as silence, and is cut with it.
+	pad := "apad"
+	if options.PictureSeconds > 0 {
+		pad += "=whole_dur=" + formatFPS(options.PictureSeconds+morePadding)
+	}
 	switch options.Format {
 	case EncodeFormatMP4:
 		args = append(args, "-c:v", "libx264", "-preset", defaultMP4VideoPreset, "-pix_fmt", "yuv420p")
 		if options.IncludeAudio {
-			args = append(args, "-c:a", "aac", "-af", "apad", "-shortest")
+			args = append(args, "-c:a", "aac", "-af", pad, "-shortest")
 		}
 	case EncodeFormatMOV:
 		args = append(args, "-c:v", "libx264", "-preset", defaultMP4VideoPreset, "-pix_fmt", "yuv420p")
 		if options.IncludeAudio {
-			args = append(args, "-c:a", "aac", "-af", "apad", "-shortest")
+			args = append(args, "-c:a", "aac", "-af", pad, "-shortest")
 		}
 	case EncodeFormatWebM:
 		args = append(args, "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p")
 		if options.IncludeAudio {
-			args = append(args, "-c:a", "libopus", "-af", "apad", "-shortest")
+			args = append(args, "-c:a", "libopus", "-af", pad, "-shortest")
 		}
 	case EncodeFormatGIF:
 		args = append(args, "-filter_complex", gifFilter, "-loop", "0")

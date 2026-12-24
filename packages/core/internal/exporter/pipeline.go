@@ -16,21 +16,23 @@ type exportProgress interface {
 	Frame(renderedFrames int)
 }
 
-type exportFramePipelineOptions struct {
+// exportFramePipelineOptions describes one export. F is what the reader hands to the workers: decoded
+// pixels, or finished character frames when the painter has to see frames in order.
+type exportFramePipelineOptions[F any] struct {
 	Workers      int
-	ReadFrame    func() (render.RGBFrame, error)
-	NewProcessor func() (exportFrameProcessor, error)
+	ReadFrame    func() (F, error)
+	NewProcessor func() (exportFrameProcessor[F], error)
 	WriteFrame   func([]byte) error
 	Progress     exportProgress
 	Metrics      *exportMetrics
 	Clock        exportClock
 }
 
-type exportFrameProcessor func(index int, frame render.RGBFrame) ([]byte, error)
+type exportFrameProcessor[F any] func(index int, frame F) ([]byte, error)
 
-type exportFrameJob struct {
+type exportFrameJob[F any] struct {
 	Index int
-	Frame render.RGBFrame
+	Frame F
 }
 
 type exportFrameResult struct {
@@ -51,7 +53,7 @@ func resolveExportWorkers(requested int) int {
 	return min(workers, 8)
 }
 
-func runExportFramePipeline(ctx context.Context, options exportFramePipelineOptions) (int, error) {
+func runExportFramePipeline[F any](ctx context.Context, options exportFramePipelineOptions[F]) (int, error) {
 	if options.ReadFrame == nil {
 		return 0, fmt.Errorf("read frame function is required")
 	}
@@ -77,7 +79,7 @@ func runExportFramePipeline(ctx context.Context, options exportFramePipelineOpti
 		permits <- struct{}{}
 	}
 
-	jobs := make(chan exportFrameJob, workers)
+	jobs := make(chan exportFrameJob[F], workers)
 	results := make(chan exportFrameResult, workers)
 	readErr := make(chan error, 1)
 
@@ -125,12 +127,11 @@ func runExportFramePipeline(ctx context.Context, options exportFramePipelineOpti
 	return written, nil
 }
 
-func newExportFrameProcessorFactory(layout Layout, metrics *exportMetrics, clock exportClock, recipe render.Recipe) func() (exportFrameProcessor, error) {
+func newExportFrameProcessorFactory(layout Layout, metrics *exportMetrics, clock exportClock, recipe render.Recipe) func() (exportFrameProcessor[render.RGBFrame], error) {
 	if clock == nil {
 		clock = realExportClock{}
 	}
-	recipe = recipeOrDefault(recipe)
-	return func() (exportFrameProcessor, error) {
+	return func() (exportFrameProcessor[render.RGBFrame], error) {
 		face, err := fonts.DefaultFace()
 		if err != nil {
 			return nil, fmt.Errorf("load export font: %w", err)
@@ -158,6 +159,24 @@ func newExportFrameProcessorFactory(layout Layout, metrics *exportMetrics, clock
 	}
 }
 
+// newScreenProcessorFactory draws finished character frames as a terminal would.
+func newScreenProcessorFactory(layout Layout, metrics *exportMetrics, clock exportClock) func() (exportFrameProcessor[render.CharacterFrame], error) {
+	return func() (exportFrameProcessor[render.CharacterFrame], error) {
+		scr, err := newExportScreen(layout)
+		if err != nil {
+			return nil, err
+		}
+		return func(_ int, frame render.CharacterFrame) ([]byte, error) {
+			start := clock.Now()
+			raw := scr.Draw(nil, frame)
+			if metrics != nil {
+				metrics.RecordRasterize(clock.Now().Sub(start))
+			}
+			return raw, nil
+		}, nil
+	}
+}
+
 func sendExportFrameResult(ctx context.Context, results chan<- exportFrameResult, result exportFrameResult) {
 	select {
 	case <-ctx.Done():
@@ -165,11 +184,11 @@ func sendExportFrameResult(ctx context.Context, results chan<- exportFrameResult
 	}
 }
 
-func readExportFrames(
+func readExportFrames[F any](
 	ctx context.Context,
-	jobs chan<- exportFrameJob,
+	jobs chan<- exportFrameJob[F],
 	readErr chan<- error,
-	readFrame func() (render.RGBFrame, error),
+	readFrame func() (F, error),
 	metrics *exportMetrics,
 	clock exportClock,
 	permits <-chan struct{},
@@ -203,7 +222,7 @@ func readExportFrames(
 		case <-ctx.Done():
 			readErr <- ctx.Err()
 			return
-		case jobs <- exportFrameJob{Index: index, Frame: frame}:
+		case jobs <- exportFrameJob[F]{Index: index, Frame: frame}:
 			index++
 		}
 	}

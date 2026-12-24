@@ -1,11 +1,11 @@
 # Mojify
 
-Mojify is a terminal-first video experience. It exists to transform source media into colored, edge-aware character frames for smooth playback in a terminal.
+Mojify is a terminal-first video experience. It exists to show the most lifelike moving picture a terminal can hold with characters alone.
 
 ## Language
 
 **Mojify**:
-The project and tool for playing videos in a terminal as colored, edge-aware character frames.
+The project and tool for playing videos in a terminal as character frames.
 _Avoid_: Prototype video to ASCII, media-to-ASCII clone
 
 **Terminal-first video player**:
@@ -17,8 +17,12 @@ The media accepted as input by Mojify: a local time-based media file, a local st
 _Avoid_: Live stream, stdin stream, unresolved URL stream
 
 **Still source**:
-A local still image accepted as source media for probing and single-frame export workflows, but not for terminal playback.
-_Avoid_: Image playback, animated image source, direct HTTP image URL
+A local still image. `play` shows it until a key is pressed, `export` makes single-frame outputs of it.
+_Avoid_: Slideshow, synthetic duration, direct HTTP image URL
+
+**Animation source**:
+A local GIF, APNG or animated WebP. It plays at its own pace, however uneven, starts over at the end, and exports like a film without sound. What is transparent shows the terminal's background, black in exports.
+_Avoid_: Still source, video with sound
 
 **Still source export**:
 A single-frame export workflow where a local still source renders to `.txt`, `.ansi`, `.png`, `.jpg`, or `.jpeg` output.
@@ -37,11 +41,11 @@ The FFmpeg CLI process that turns source media into raw video frames for Mojify 
 _Avoid_: FFmpeg bindings, codec engine
 
 **Platform media input**:
-The product utility stage that lets Mojify accept yt-dlp-compatible URLs by resolving them to temporary local source media before running probe, playback, or export.
+What lets Mojify accept links: yt-dlp downloads them, in 720 lines at most where there is a choice, to a temporary file that probe, playback or export then use. One line says what is coming and how far it is.
 _Avoid_: URL streaming, browser extraction, playlist workflow
 
 **Playback**:
-Terminal playback of Mojify character frames from source media. Playback may include live terminal audio when the source has audio and audio has not been explicitly disabled.
+Terminal playback of Mojify character frames from source media. `--at` starts it later, `--loop` starts it over at the end. Playback may include live terminal audio when the source has audio and audio has not been explicitly disabled.
 _Avoid_: Export, MP4 audio muxing
 
 **Live terminal audio**:
@@ -69,11 +73,11 @@ A single-frame visual export selected by an image extension such as `.png`, `.jp
 _Avoid_: Animated image export, source-frame dump
 
 **Animated export**:
-A time-based visual export selected by an animated format extension such as `.gif` or `.apng`, without source audio.
+A time-based visual export selected by an animated format extension such as `.gif` or `.apng`, without source audio. A `.gif` has 120 characters in a row and 10 to 15 frames a second unless `--width` and `--fps` say otherwise.
 _Avoid_: Video export with audio, terminal recording
 
 **Text export**:
-Single-frame `.txt` or `.ansi` output generated from a rendered Mojify character frame without rasterizing to pixels.
+Single-frame `.txt` or `.ansi` output generated from a rendered Mojify character frame without rasterizing to pixels. As wide as the terminal it is made in, 80 columns if there is none, unless `--width` says so.
 _Avoid_: Animated text export, terminal recording
 
 **WebP deferral**:
@@ -81,7 +85,7 @@ The explicit decision to leave `.webp` out of the curated export set while WebP 
 _Avoid_: Accidental WebP support, arbitrary image conversion, assuming FFmpeg can encode WebP
 
 **Export progress**:
-User-facing export status on stderr that reports rendered frame progress against the export frame count when the total is knowable, and an indeterminate rendered-frame count when it is not. `100%` means Mojify has rendered and written all visual frames to the active output encoder or serializer, after which the status should move to format finalization when applicable; export progress should be terminal-friendly when interactive, log-friendly otherwise, and should not claim an ETA or time remaining by default.
+User-facing export status on stderr that reports rendered frame progress against the export frame count when the total is knowable, and an indeterminate rendered-frame count when it is not. It ends with one line that says what was made: name, size, length and bytes. Export progress should be terminal-friendly when interactive, log-friendly otherwise, and should not claim an ETA or time remaining by default.
 _Avoid_: Export ETA, FFmpeg progress, fake completion estimate
 
 **Export throughput hardening**:
@@ -89,15 +93,15 @@ The product utility stage that improves MP4 export speed while preserving ordere
 _Avoid_: Distribution polish, live terminal audio, faster-looking progress
 
 **Export font**:
-The bundled monospace font used to rasterize Mojify character frames into exported media. The preferred default is `Mx437_IBM_BIOS`.
+The bundled monospace font used to draw characters into exported media: `Mx437_IBM_BIOS`.
 _Avoid_: User terminal font, arbitrary system font
 
 **Playback controls**:
-The minimal interactive controls available during playback: quit and pause/resume for the active playback experience, including live terminal audio when enabled.
-_Avoid_: Seeking, speed control, zoom
+The keys that work during playback: quit, pause/resume, seeking, zoom and pan, and the next and previous recipe. Picture and live terminal audio follow them together. One line at the bottom shows them for the first three seconds and again on `?`; any key takes it away.
+_Avoid_: Speed control, volume control
 
 **Playable local video**:
-The first milestone: a local video file plays in the terminal with auto-fit truecolor edge-aware character frames and minimal playback controls.
+The first milestone: a local video file plays in the terminal with auto-fit character frames and minimal playback controls.
 _Avoid_: Scaffold complete, renderer-only prototype
 
 **Playback quality hardening**:
@@ -141,11 +145,11 @@ The CLI surface that reports the installed Mojify binary version as `mojify VERS
 _Avoid_: Diagnostics command, full build manifest, update checker
 
 **Runtime dependency hint**:
-A command-specific error message that tells users which external tool is missing and how to install it when Mojify cannot run a requested media operation.
+An error message that names the missing tool and the command that installs it on this system: `ffplay isn't installed: brew install ffmpeg`.
 _Avoid_: Doctor command, dependency installer, background repair
 
 **Runtime doctor**:
-The `mojify doctor` CLI command that checks whether external runtime tools are available on `PATH`, treating `ffmpeg` and `ffprobe` as required and `ffplay` and `yt-dlp` as optional capability warnings.
+The `mojify doctor` CLI command that checks whether external runtime tools are available on `PATH`, treating `ffmpeg` and `ffprobe` as required and `ffplay` and `yt-dlp` as optional. Each line appears as soon as it is known. It ends with a lit ball drawn in this terminal.
 _Avoid_: Dependency installer, Homebrew repair command, network smoke test
 
 **WSL-only Windows support**:
@@ -165,7 +169,7 @@ The acceptance bar for playback quality hardening: sample clips should play cont
 _Avoid_: Native-video smoothness, metric-only success
 
 **Playback metrics**:
-Runtime measurements used during playback quality hardening: rendered frames, skipped frames, effective FPS, average frame render time, average present/write time, output bytes per frame, and render grid size.
+Runtime measurements used during playback quality hardening: rendered frames, skipped frames, effective FPS, average frame render time, average present/write time, output bytes per frame, and render grid size. `--stats` sums them up in one line, `--stats=all` prints them.
 _Avoid_: Full profiler trace, benchmark-only report
 
 **Terminal output optimization**:
@@ -185,7 +189,7 @@ The repeatable clips used to evaluate playback quality hardening. The canonical 
 _Avoid_: Checked-in copyrighted videos, one-off user-only demos
 
 **Balanced fidelity**:
-The default visual target: enough detail for the edge-aware renderer to be legible while preserving stable playback timing.
+The default visual target: the most detail that still holds still and keeps time.
 _Avoid_: Maximum detail, maximum FPS
 
 **Bounded buffer**:
@@ -193,12 +197,20 @@ A small queue of ready character frames prepared before and during playback. It 
 _Avoid_: Full pre-render, frame cache
 
 **Character frame**:
-A single rendered terminal frame made from text characters, optional ANSI color, and optional edge glyphs.
+A grid of cells, each with one character and at most one color.
 _Avoid_: ASCII image, text bitmap
 
+**Cell**:
+One place in the terminal's grid, and everything Mojify can say there: one character and one color for it. The background stays the terminal's own.
+_Avoid_: Pixel, tile
+
 **Truecolor**:
-The default terminal color mode for v1, using 24-bit ANSI foreground color for character frames.
+24-bit color, one in each cell. What most terminals have, and what painters expect unless told otherwise.
 _Avoid_: 256-color palette, monochrome default
+
+**Terminal capabilities**:
+What Mojify found out about this terminal: its colors, its background, its cell in pixels, and whether it answers questions. Asked at the start of `play`, shown by `doctor`.
+_Avoid_: Terminal detection, feature flags
 
 **Render grid**:
 The terminal-sized character dimensions used to produce character frames for playback.
@@ -213,12 +225,20 @@ Adapting the render grid while playback is already running.
 _Avoid_: Startup auto-fit, video zoom
 
 **Zoom**:
-An interactive or configured source viewport adjustment applied during playback.
+An interactive source viewport adjustment applied during playback. It stops at about one film pixel per dot of a cell. What isn't decoded yet shows coarse, never black.
 _Avoid_: Auto-fit, live resize, terminal font-size changes
 
+**Coarse blocks**:
+What a slow line or machine gets before the picture gets smaller: every 2 x 2 cells show the same character in the same color.
+_Avoid_: Downscaling, pixelation filter
+
 **Renderer recipe**:
-The rules that turn pixels into characters, colors, and edge glyphs.
+A named look. It is either a painter, or one of the first recipes: a ramp of characters with a color mode and an edge mode.
 _Avoid_: Formula, filter, converter
+
+**Painter**:
+Code that turns frames into character frames and remembers what it drew, so that it can hold still.
+_Avoid_: Renderer (that is the whole path), filter, shader
 
 **Recipe preset**:
 A built-in renderer recipe selected by name, giving users a controlled way to change Mojify's character-frame look by combining choices for character mapping, edge behavior, and color mode without loading custom recipe files or scripts.
@@ -240,28 +260,28 @@ _Avoid_: Default recipe without color, edge-aware ASCII, Unicode art
 A built-in recipe preset that uses a Unicode shade/block luminance ramp with source color enabled and edge glyph overrides disabled.
 _Avoid_: Braille renderer, emoji recipe, classic ASCII
 
-**Future renderer pipeline**:
-A later chafa-inspired renderer architecture where recipes can describe explicit axes such as symbol maps, cell geometry, color strategy, preprocessing, dithering, and output optimization.
-_Avoid_: Current recipe presets, arbitrary script plugin, FFmpeg filter graph
+**Mojify lab**:
+`mojify-lab`, the workbench that draws terminal output as pixels, compares painters and scores them. Not shipped.
+_Avoid_: Test suite, benchmark
 
 **Symbol map**:
-The set of glyphs a renderer may choose from when turning source pixels into terminal cells. A simple density ramp is one symbol map shape, but future renderers may use wider maps with glyph-mask scoring.
+The set of characters a painter may choose from.
 _Avoid_: Font, palette, recipe file
 
-**Terminal output backend**:
-The presenter or export target strategy that decides how rendered cells are written, such as truecolor ANSI text, half-block cells, or future terminal image protocols.
+**Terminal encoder**:
+What turns the difference between two character frames into the fewest bytes that make the terminal show the second one.
 _Avoid_: Renderer recipe, media encoder, source decoder
 
 **Golden renderer test**:
 A test fixture that locks expected character, color, and edge output for a small input frame.
 _Avoid_: Screenshot test, demo clip
 
-**Default renderer**:
-Mojify's built-in renderer recipe: luminance chooses character density, source color becomes terminal color, and detected edge direction can override the density character with an edge glyph.
-_Avoid_: Basic ASCII renderer, color filter
+**Likeness, flicker**:
+The two scores of `mojify-lab`: how close a terminal's picture is to the film, and how much of its movement the film didn't have, for an eye at a stated distance.
+_Avoid_: PSNR, quality score
 
 **Edge glyph**:
-A character chosen to preserve directional edges in a character frame, such as `/`, `\`, `|`, or `-`.
+In the first recipes, a character chosen to preserve directional edges in a character frame, such as `/`, `\`, `|`, or `-`.
 _Avoid_: Line art, border
 
 **Core**:
@@ -273,8 +293,8 @@ The project repository shape that houses the Go core, future TypeScript package 
 _Avoid_: Polyrepo, Go-only repo
 
 **CLI surface**:
-The user-facing command shape for Mojify. In v1, bare `mojify` shows help, and playback is invoked through an explicit subcommand.
-_Avoid_: Implicit command, flags-only interface
+The user-facing command shape for Mojify. A file or a link is enough to play it, `mojify play` says the same. `probe`, `export` and `doctor` are commands. Bare `mojify` prints a short welcome. A mistake gets one line that says what to do. Flags work before and after the file.
+_Avoid_: Flags-only interface, usage dump after a typo
 
 **Probe**:
 A support command that reports source media metadata and Mojify's derived playback/render dimensions without playing the video.

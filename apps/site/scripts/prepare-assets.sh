@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Rebuild the site's web assets from Mojify's own output.
 #
-# Two sets, both committed (their sources are gitignored and not reproducible in CI):
-#   public/assets/recipes/*  - the four recipe clips shown in the demo terminal
+# Three sets, all committed (their sources are gitignored and not reproducible in CI):
+#   public/assets/recipes/*  - the four recipe clips, for browsers that can't play the film
+#   public/assets/film/*     - the demo's two clips as characters, read out of the clips themselves
 #   public/assets/bg/*       - the ambient character-art background
 #
-# Idempotent. Needs: the built ./bin/mojify, ffmpeg, and ImageMagick (magick).
+# Idempotent. Needs: the built ./bin/mojify, go, ffmpeg, and ImageMagick (magick).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -80,6 +81,15 @@ PY
 else
   echo "  ! missing $ES or $MOJIFY (skipped export demo)"
 fi
+
+echo "→ film (the red eye and the export clip as real characters)"
+mkdir -p "$OUT/film"
+(
+  cd "$ROOT/packages/core"
+  # clip, grid of characters, size of the clip, pictures in the film, pictures a second
+  go run ./cmd/_recover/main.go "$OUT/recipes/default.mp4" 160x90 900x506 120 24 "$OUT/film/eye.film"
+  go run ./cmd/_recover/main.go "$OUT/export/spirited.mp4" 113x64 900x510 144 24 "$OUT/film/food.film"
+)
 
 echo "→ ambient background (an abstract clip, run through Mojify as mono char-art)"
 SRC="$DIST/transitions1.mp4"

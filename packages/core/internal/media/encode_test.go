@@ -33,6 +33,7 @@ func TestMP4EncodeArgsMapsOptionalAudio(t *testing.T) {
 		"-preset", "veryfast",
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
+		"-af", "apad",
 		"-shortest",
 		"-b:v", "2M",
 		"out.mp4",
@@ -86,6 +87,7 @@ func TestMP4EncodeArgsUsesOverwriteFlag(t *testing.T) {
 		"-preset", "veryfast",
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
+		"-af", "apad",
 		"-shortest",
 		"out.mp4",
 	}
@@ -180,6 +182,7 @@ func TestRawVideoEncodeArgsSeeksAndTrimsAudioInput(t *testing.T) {
 		"-preset", "veryfast",
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
+		"-af", "apad",
 		"-shortest",
 		"out.mp4",
 	}
@@ -270,7 +273,7 @@ func TestRawVideoEncodeArgsForAnimatedGIF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RawVideoEncodeArgs returned error: %v", err)
 	}
-	if !containsAdjacent(args, "-filter_complex", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse") {
+	if !containsAdjacent(args, "-filter_complex", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse=dither=none") {
 		t.Fatalf("args missing GIF palette filter: %#v", args)
 	}
 	if !containsAdjacent(args, "-loop", "0") {

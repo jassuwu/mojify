@@ -43,7 +43,7 @@ func TestRunExportRejectsMissingYTDLPForPlatformURL(t *testing.T) {
 	err := runExportWithOptions(context.Background(), "https://example.com/watch?v=demo", "out.mp4", &stderr, ExportOptions{}, exportRunnerOptions{
 		YTDLPPath: "definitely-missing-yt-dlp",
 	})
-	if err == nil || !strings.Contains(err.Error(), "yt-dlp is required for platform URLs") {
+	if err == nil || !strings.Contains(err.Error(), "links need yt-dlp: ") {
 		t.Fatalf("error = %v, want missing yt-dlp message", err)
 	}
 }
@@ -175,62 +175,5 @@ func TestRunExportAllowsStillSourceToSingleFrameOutput(t *testing.T) {
 	}
 	if gotInputLabel != source {
 		t.Fatalf("InputLabel = %q, want original local path", gotInputLabel)
-	}
-}
-
-func TestRunExportRejectsTimeBasedOutputForStillSource(t *testing.T) {
-	calledExport := false
-
-	err := runExportWithOptions(context.Background(), "poster.jpg", "out.gif", io.Discard, ExportOptions{}, exportRunnerOptions{
-		Export: func(ctx context.Context, inputPath string, outputPath string, stderr io.Writer, options exporter.Options) error {
-			calledExport = true
-			return nil
-		},
-	})
-	if err == nil || err.Error() != "still image sources can only export single-frame outputs: .png, .jpg, .jpeg, .txt, .ansi" {
-		t.Fatalf("error = %v, want still-source output validation error", err)
-	}
-	if calledExport {
-		t.Fatal("export function was called for invalid still-source output")
-	}
-}
-
-func TestRunExportRejectsAtForStillSource(t *testing.T) {
-	calledExport := false
-
-	err := runExportWithOptions(context.Background(), "poster.jpeg", "out.png", io.Discard, ExportOptions{
-		HasAt:     true,
-		AtSeconds: 1,
-	}, exportRunnerOptions{
-		Export: func(ctx context.Context, inputPath string, outputPath string, stderr io.Writer, options exporter.Options) error {
-			calledExport = true
-			return nil
-		},
-	})
-	if err == nil || err.Error() != "export --at is not valid for still image sources" {
-		t.Fatalf("error = %v, want still-source --at validation error", err)
-	}
-	if calledExport {
-		t.Fatal("export function was called with --at for still source")
-	}
-}
-
-func TestRunExportRejectsDurationForStillSource(t *testing.T) {
-	calledExport := false
-
-	err := runExportWithOptions(context.Background(), "poster.png", "out.png", io.Discard, ExportOptions{
-		HasDuration:     true,
-		DurationSeconds: 1,
-	}, exportRunnerOptions{
-		Export: func(ctx context.Context, inputPath string, outputPath string, stderr io.Writer, options exporter.Options) error {
-			calledExport = true
-			return nil
-		},
-	})
-	if err == nil || err.Error() != "export --duration is not valid for still image sources" {
-		t.Fatalf("error = %v, want still-source --duration validation error", err)
-	}
-	if calledExport {
-		t.Fatal("export function was called with --duration for still source")
 	}
 }

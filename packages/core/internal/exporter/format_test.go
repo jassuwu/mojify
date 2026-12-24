@@ -1,6 +1,9 @@
 package exporter
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestResolveOutputFormatSupportsCuratedExtensions(t *testing.T) {
 	tests := []struct {
@@ -84,10 +87,10 @@ func TestOutputFormatCapabilities(t *testing.T) {
 	}
 }
 
-func TestSupportedOutputExtensionsText(t *testing.T) {
-	got := SupportedOutputExtensionsText()
-	want := ".mp4, .webm, .mov, .gif, .apng, .png, .jpg, .jpeg, .txt, .ansi"
+func TestOutputExtensions(t *testing.T) {
+	got := strings.Join(OutputExtensions(), " ")
+	want := ".mp4 .webm .mov .gif .apng .png .jpg .jpeg .txt .ansi"
 	if got != want {
-		t.Fatalf("SupportedOutputExtensionsText() = %q, want %q", got, want)
+		t.Fatalf("OutputExtensions() = %q, want %q", got, want)
 	}
 }

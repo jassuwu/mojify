@@ -99,6 +99,18 @@ func (m *exportMetrics) RecordWrite(duration time.Duration) {
 	m.writeTime += duration
 }
 
+// Line sums it up: 72 frames in 2.1 s, 34 a second, 8 workers.
+func (m *exportMetrics) Line() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seconds := m.finishedAt.Sub(m.startedAt).Seconds()
+	line := fmt.Sprintf("%d frames in %.1f s", m.writtenFrames, seconds)
+	if seconds > 0 {
+		line += fmt.Sprintf(", %.0f a second", float64(m.writtenFrames)/seconds)
+	}
+	return line + fmt.Sprintf(", %d workers", m.workers)
+}
+
 func (m *exportMetrics) Summary() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

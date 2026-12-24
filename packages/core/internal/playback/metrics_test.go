@@ -70,3 +70,34 @@ func TestMetricsSummaryContainsHumanReadableFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsLine(t *testing.T) {
+	for name, c := range map[string]struct {
+		film, played           float64
+		shown, passed, skipped int
+		bytes                  int
+		want                   string
+	}{
+		"all of it":              {24, 24, 48, 48, 0, 16667, "24 of 24 fps, no frames dropped, 0.4 MB/s"},
+		"a slow machine":         {24, 24, 46, 48, 2, 16667, "23 of 24 fps, 2 frames dropped, 0.4 MB/s"},
+		"every other frame":      {25, 25, 25, 50, 1, 2000, "12.5 of 25 fps, 1 frame dropped, 25 KB/s"},
+		"more than a screen has": {120, 60, 120, 120, 0, 2000, "60 of 120 fps, no frames dropped, 0.1 MB/s"},
+		"23.976":                 {24000. / 1001, 24000. / 1001, 48, 48, 0, 2000, "24 of 24 fps, no frames dropped, 48 KB/s"},
+		"a gif's average":        {3.59, 50, 100, 100, 0, 200, "3.6 of 3.6 fps, no frames dropped, 10 KB/s"},
+		"a photo":                {0, 25, 1, 1, 0, 40000, "one picture, 20 KB/s"},
+		"nothing":                {24, 24, 0, 0, 0, 0, "no picture was shown"},
+	} {
+		m := NewMetrics(80, 24)
+		start := time.Unix(10, 0)
+		m.Start(start)
+		for i := 0; i < c.shown; i++ {
+			m.RecordPresented(c.bytes, time.Millisecond)
+		}
+		m.RecordPassed(c.passed)
+		m.RecordSkipped(c.skipped)
+		m.Finish(start.Add(2 * time.Second))
+		if got := m.Line(c.film, c.played); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

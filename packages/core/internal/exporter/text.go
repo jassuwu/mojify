@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jass/mojify/packages/core/internal/render"
+	"github.com/jass/mojify/packages/core/internal/terminal"
 )
 
 const ansiReset = "\x1b[0m"
@@ -38,7 +39,9 @@ func serializePlainTextFrame(frame render.CharacterFrame) string {
 	var b strings.Builder
 	for row := 0; row < frame.Height; row++ {
 		for col := 0; col < frame.Width; col++ {
-			b.WriteRune(textCellRune(frame.Cells[row*frame.Width+col]))
+			if cell := frame.Cells[row*frame.Width+col]; !cell.Cont {
+				b.WriteRune(textCellRune(cell))
+			}
 		}
 		b.WriteByte('\n')
 	}
@@ -47,26 +50,19 @@ func serializePlainTextFrame(frame render.CharacterFrame) string {
 
 func serializeANSITextFrame(frame render.CharacterFrame) string {
 	var b strings.Builder
-	var lastR, lastG, lastB uint8
-	hasColor := false
-
+	coloured := false
+	for _, cell := range frame.Cells {
+		coloured = coloured || cell.HasBG
+	}
+	var pen terminal.Pen
 	for row := 0; row < frame.Height; row++ {
 		for col := 0; col < frame.Width; col++ {
-			cell := frame.Cells[row*frame.Width+col]
-			if cell.HasColor {
-				if !hasColor || cell.R != lastR || cell.G != lastG || cell.B != lastB {
-					fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm", cell.R, cell.G, cell.B)
-					lastR, lastG, lastB = cell.R, cell.G, cell.B
-					hasColor = true
-				}
-			} else if hasColor {
-				b.WriteString("\x1b[39m")
-				hasColor = false
-			}
-			b.WriteRune(textCellRune(cell))
+			pen.Write(&b, frame.Cells[row*frame.Width+col])
 		}
-		if row == frame.Height-1 {
+		// A line feed with a background set would smear it across the rest of the screen.
+		if coloured || row == frame.Height-1 {
 			b.WriteString(ansiReset)
+			pen = terminal.Pen{}
 		}
 		b.WriteByte('\n')
 	}

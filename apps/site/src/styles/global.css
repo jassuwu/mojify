@@ -288,6 +288,31 @@ a {
     background: #2a2a2a;
   }
 
+  /* The demo: commands, terminal, a line about it, and the looks or formats. Where there is room those sit
+     next to the commands, so that they are on the screen together with what they change. */
+  .demo-grid {
+    display: grid;
+    grid-template: "tabs" "term" "desc" "looks" / minmax(0, 1fr);
+  }
+  @media (width >= 48rem) {
+    .demo-grid {
+      grid-template: "tabs looks" "term term" "desc desc" / auto minmax(0, 1fr);
+    }
+  }
+
+  /* The film's characters again, as text that can be selected. The canvas under it shows them. */
+  .film-text {
+    font-family: "Mx437", monospace;
+    line-height: 1;
+    letter-spacing: 0;
+    color: transparent;
+    cursor: default;
+  }
+  .film-text::selection {
+    color: transparent;
+    background-color: color-mix(in srgb, var(--color-mint) 45%, transparent);
+  }
+
   /* copy-button state swap (driven by clipboard.ts toggling [data-copied]).
      Display lives here, NOT as a utility, so the utilities layer can't win. */
   .copy-idle {

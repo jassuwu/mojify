@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"io"
 	"os"
 
@@ -27,6 +27,7 @@ func runExportWithOptions(ctx context.Context, inputPath string, outputPath stri
 		Overwrite:           options.Overwrite,
 		ProgressInteractive: isTerminalWriter(stderr),
 		Stats:               options.Stats,
+		AllStats:            options.AllStats,
 		Workers:             options.Workers,
 		InputLabel:          inputPath,
 		HasAt:               options.HasAt,
@@ -34,6 +35,7 @@ func runExportWithOptions(ctx context.Context, inputPath string, outputPath stri
 		HasDuration:         options.HasDuration,
 		DurationSeconds:     options.DurationSeconds,
 		Recipe:              options.Recipe,
+		TextCols:            terminalCols(stderr, os.Stdout, os.Stdin),
 	}
 
 	resolved, err := resolveSourceMediaWithOptions(ctx, inputPath, sourceResolverOptions{
@@ -45,35 +47,16 @@ func runExportWithOptions(ctx context.Context, inputPath string, outputPath stri
 	}
 	defer resolved.Cleanup()
 
-	if err := validateStillSourceExport(resolved, outputPath, options); err != nil {
-		return err
-	}
-
 	exportFn := runnerOptions.Export
 	if exportFn == nil {
 		exportFn = exporter.Export
 	}
-	return exportFn(ctx, resolved.Path, outputPath, stderr, exportOptions)
-}
-
-func validateStillSourceExport(resolved resolvedSourceMedia, outputPath string, options ExportOptions) error {
-	if resolved.Kind != sourceKindStill {
-		return nil
+	err = exportFn(ctx, resolved.Path, outputPath, stderr, exportOptions)
+	var unreadable *exporter.SourceError
+	if errors.As(err, &unreadable) {
+		return explainSource(resolved.Path, unreadable.Err)
 	}
-	if options.HasAt {
-		return fmt.Errorf("export --at is not valid for still image sources")
-	}
-	if options.HasDuration {
-		return fmt.Errorf("export --duration is not valid for still image sources")
-	}
-	format, err := exporter.ResolveOutputFormat(outputPath)
-	if err != nil {
-		return err
-	}
-	if !format.SingleFrame {
-		return fmt.Errorf("still image sources can only export single-frame outputs: .png, .jpg, .jpeg, .txt, .ansi")
-	}
-	return nil
+	return err
 }
 
 func isTerminalWriter(writer io.Writer) bool {
@@ -82,4 +65,16 @@ func isTerminalWriter(writer io.Writer) bool {
 		return false
 	}
 	return xterm.IsTerminal(int(file.Fd()))
+}
+
+// terminalCols is how wide the terminal is that one of these belongs to, 0 if none does.
+func terminalCols(streams ...any) int {
+	for _, stream := range streams {
+		if file, ok := stream.(*os.File); ok {
+			if cols, _, err := xterm.GetSize(int(file.Fd())); err == nil && cols > 0 {
+				return cols
+			}
+		}
+	}
+	return 0
 }

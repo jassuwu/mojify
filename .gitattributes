@@ -1,0 +1,2 @@
+# What brew builds from is an archive of the tag. It doesn't need the README's pictures.
+docs/assets/readme export-ignore

@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/jass/mojify/packages/core/internal/install"
 )
 
 const (
@@ -20,29 +22,16 @@ const (
 	platformDownloadFormat    = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b"
 	platformMergeOutput       = "mp4"
 	sourceTempDirectoryPrefix = "mojify-source-"
+
+	// A terminal of 300 columns shows 600 dots across, so 720 lines are more than it can use, and the
+	// largest there is can be seven times the wait.
+	platformDownloadOrder = "res:720,channels:2"
 )
-
-type sourceKind int
-
-const (
-	sourceKindTimeBased sourceKind = iota
-	sourceKindStill
-)
-
-func (kind sourceKind) String() string {
-	switch kind {
-	case sourceKindStill:
-		return "still"
-	default:
-		return "time-based"
-	}
-}
 
 type resolvedSourceMedia struct {
 	Original    string
 	Path        string
 	DisplayName string
-	Kind        sourceKind
 	Temporary   bool
 	Cleanup     func() error
 }
@@ -54,46 +43,60 @@ type sourceResolverOptions struct {
 
 type sourceMetadata struct {
 	Type       string            `json:"_type"`
+	Title      string            `json:"title"`
 	IsLive     bool              `json:"is_live"`
 	LiveStatus string            `json:"live_status"`
 	Entries    []json.RawMessage `json:"entries"`
+	Formats    []struct {
+		Size   int64 `json:"filesize"`
+		Approx int64 `json:"filesize_approx"`
+	} `json:"requested_formats"`
+}
+
+// size is how much there is to download, 0 if the site doesn't say.
+func (m sourceMetadata) size() (total int64) {
+	for _, f := range m.Formats {
+		n := max(f.Size, f.Approx)
+		if n == 0 {
+			return 0
+		}
+		total += n
+	}
+	return total
 }
 
 func resolveSourceMedia(ctx context.Context, source string, stderr io.Writer) (resolvedSourceMedia, error) {
 	return resolveSourceMediaWithOptions(ctx, source, sourceResolverOptions{Stderr: stderr})
 }
 
+// resolveSourceMediaWithOptions gives a file for what somebody wants to see. A link is downloaded, and
+// whoever waits for that is told what is coming and how much of it is there.
 func resolveSourceMediaWithOptions(ctx context.Context, source string, options sourceResolverOptions) (resolvedSourceMedia, error) {
-	if !isHTTPPlatformSource(source) {
-		kind, err := classifyLocalSourceKind(source)
-		if err != nil {
-			return resolvedSourceMedia{}, err
-		}
+	if !isHTTPSource(source) {
 		return resolvedSourceMedia{
 			Original:    source,
 			Path:        source,
 			DisplayName: filepath.Base(source),
-			Kind:        kind,
 			Cleanup:     func() error { return nil },
 		}, nil
 	}
 
-	ytdlpPath := options.YTDLPPath
-	if ytdlpPath == "" {
-		ytdlpPath = defaultYTDLPPath
+	ytdlp := options.YTDLPPath
+	if ytdlp == "" {
+		ytdlp = defaultYTDLPPath
 	}
-	status := options.Stderr
-	if status != nil {
-		fmt.Fprintf(status, "resolving source media: %s\n", source)
-	}
+	status := newWaiting(options.Stderr)
+	defer status.clear()
+	status.say("looking up ", source, "")
 
-	if err := preflightPlatformSource(ctx, ytdlpPath, source); err != nil {
+	metadata, found, err := lookUp(ctx, ytdlp, source)
+	if err != nil {
 		return resolvedSourceMedia{}, err
 	}
 
 	tempDir, err := os.MkdirTemp("", sourceTempDirectoryPrefix)
 	if err != nil {
-		return resolvedSourceMedia{}, fmt.Errorf("create source temp directory: %w", err)
+		return resolvedSourceMedia{}, fmt.Errorf("can't make a folder for the download: %w", err)
 	}
 	cleanup := func() error {
 		return os.RemoveAll(tempDir)
@@ -104,106 +107,57 @@ func resolveSourceMediaWithOptions(ctx context.Context, source string, options s
 			_ = cleanup()
 		}
 	}()
-
-	if status != nil {
-		fmt.Fprintln(status, "downloading source media...")
+	// Looking a link up takes seconds. The download goes on from what was found instead of asking again.
+	foundPath := filepath.Join(tempDir, "found.json")
+	if err := os.WriteFile(foundPath, found, 0o600); err != nil {
+		return resolvedSourceMedia{}, fmt.Errorf("can't keep the download: %w", err)
 	}
-	finalPath, err := downloadPlatformSource(ctx, ytdlpPath, tempDir, source)
+
+	title := printable(metadata.Title)
+	if title == "" {
+		title = source
+	}
+	status.say("downloading ", title, "")
+	so := progress{total: metadata.size()}
+	finalPath, err := downloadPlatformSource(ctx, ytdlp, tempDir, foundPath, func(line string) {
+		if so.read(line) {
+			status.update("downloading ", title, so.String())
+		}
+	})
 	if err != nil {
 		return resolvedSourceMedia{}, err
 	}
-	finalPath = strings.TrimSpace(finalPath)
 	if finalPath == "" {
-		return resolvedSourceMedia{}, fmt.Errorf("resolve source media: yt-dlp did not report a downloaded source path")
-	}
-	displayName := filepath.Base(finalPath)
-	if status != nil {
-		fmt.Fprintf(status, "source media ready: %s\n", displayName)
+		return resolvedSourceMedia{}, errors.New("can't find the download. yt-dlp didn't say where it put it")
 	}
 
 	cleanupPending = false
 	return resolvedSourceMedia{
 		Original:    source,
 		Path:        finalPath,
-		DisplayName: displayName,
-		Kind:        sourceKindTimeBased,
+		DisplayName: filepath.Base(finalPath),
 		Temporary:   true,
 		Cleanup:     cleanup,
 	}, nil
 }
 
-func classifyLocalSourceKind(source string) (sourceKind, error) {
-	switch strings.ToLower(filepath.Ext(source)) {
-	case ".png":
-		animated, err := isAPNGSourcePath(source)
-		if err != nil {
-			return sourceKindTimeBased, err
-		}
-		if animated {
-			return sourceKindTimeBased, fmt.Errorf("animated image sources are not supported")
-		}
-		return sourceKindStill, nil
-	case ".jpg", ".jpeg":
-		return sourceKindStill, nil
-	case ".gif", ".apng":
-		return sourceKindTimeBased, fmt.Errorf("animated image sources are not supported")
-	case ".webp":
-		return sourceKindTimeBased, fmt.Errorf("webp source images are not supported")
-	default:
-		return sourceKindTimeBased, nil
-	}
-}
-
-func isAPNGSourcePath(source string) (bool, error) {
-	data, err := os.ReadFile(source)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("inspect png source: %w", err)
-	}
-	if !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
-		return false, nil
-	}
-	offset := 8
-	for offset+12 <= len(data) {
-		chunkLength := int(binary.BigEndian.Uint32(data[offset : offset+4]))
-		if chunkLength < 0 || offset+12+chunkLength > len(data) {
-			return false, nil
-		}
-		chunkType := string(data[offset+4 : offset+8])
-		if chunkType == "acTL" {
-			return true, nil
-		}
-		offset += 12 + chunkLength
-	}
-	return false, nil
-}
-
-func preflightPlatformSource(ctx context.Context, ytdlpPath string, source string) error {
-	args := []string{
-		"--ignore-config",
-		"--no-playlist",
-		"--no-progress",
-		"--dump-single-json",
-		"--skip-download",
-		source,
-	}
-	output, stderr, err := runYTDLP(ctx, ytdlpPath, args)
-	if err != nil {
-		return formatYTDLPError("resolve source media", err, stderr)
-	}
+// lookUp asks what is behind a link, and turns down what has no end.
+func lookUp(ctx context.Context, ytdlp string, source string) (sourceMetadata, []byte, error) {
 	var metadata sourceMetadata
+	output, err := runYTDLP(ctx, ytdlp, lookUpArgs(source), nil)
+	if err != nil {
+		return metadata, nil, err
+	}
 	if err := json.Unmarshal(output, &metadata); err != nil {
-		return fmt.Errorf("resolve source media: parse yt-dlp metadata: %w", err)
+		return metadata, nil, fmt.Errorf("can't make sense of what yt-dlp says about that link: %w", err)
 	}
 	if metadata.Type == "playlist" || len(metadata.Entries) > 0 {
-		return fmt.Errorf("resolve source media: playlists are not supported")
+		return metadata, nil, errors.New("that link is a playlist. pick one video in it")
 	}
 	if isLiveSourceMetadata(metadata) {
-		return fmt.Errorf("resolve source media: live streams are not supported")
+		return metadata, nil, errors.New("that link is live. mojify can play it once it's over")
 	}
-	return nil
+	return metadata, output, nil
 }
 
 func isLiveSourceMetadata(metadata sourceMetadata) bool {
@@ -218,25 +172,38 @@ func isLiveSourceMetadata(metadata sourceMetadata) bool {
 	}
 }
 
-func downloadPlatformSource(ctx context.Context, ytdlpPath string, tempDir string, source string) (string, error) {
-	args := platformDownloadArgs(tempDir, source)
-	output, stderr, err := runYTDLP(ctx, ytdlpPath, args)
-	if err != nil {
-		return "", formatYTDLPError("download source media", err, stderr)
-	}
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(lines) == 0 {
-		return "", nil
-	}
-	return strings.TrimSpace(lines[len(lines)-1]), nil
+func downloadPlatformSource(ctx context.Context, ytdlp string, tempDir string, foundPath string, line func(string)) (string, error) {
+	path := ""
+	_, err := runYTDLP(ctx, ytdlp, platformDownloadArgs(tempDir, foundPath), func(s string) {
+		if !strings.HasPrefix(s, progressMark) {
+			path = strings.TrimSpace(s)
+		}
+		line(s)
+	})
+	return path, err
 }
 
-func platformDownloadArgs(tempDir string, source string) []string {
+func lookUpArgs(source string) []string {
+	return []string{
+		"--ignore-config",
+		"--no-playlist",
+		"--no-progress",
+		"--dump-single-json",
+		"--skip-download",
+		"-f", platformDownloadFormat,
+		"-S", platformDownloadOrder,
+		source,
+	}
+}
+
+func platformDownloadArgs(tempDir string, foundPath string) []string {
 	return []string{
 		"--ignore-config",
 		"--no-playlist",
 		"--match-filters", "!is_live",
-		"--no-progress",
+		"--progress",
+		"--newline",
+		"--progress-template", "download:" + progressMark + "%(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s",
 		"--paths", "home:" + tempDir,
 		"--paths", "temp:" + tempDir,
 		"--restrict-filenames",
@@ -245,30 +212,80 @@ func platformDownloadArgs(tempDir string, source string) []string {
 		"--print", "after_move:filepath",
 		"--merge-output-format", platformMergeOutput,
 		"-f", platformDownloadFormat,
-		source,
+		"-S", platformDownloadOrder,
+		"--load-info-json", foundPath,
 	}
 }
 
-func runYTDLP(ctx context.Context, ytdlpPath string, args []string) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	return output, strings.TrimSpace(stderr.String()), err
+// runYTDLP gives back everything yt-dlp prints, or gives it to each line by line.
+func runYTDLP(ctx context.Context, ytdlp string, args []string, each func(line string)) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, ytdlp, args...)
+	cmd.WaitDelay = time.Second // it may leave an ffmpeg behind that holds on to our end of the pipe
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if each != nil {
+		cmd.Stdout = &lines{each: each}
+	}
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, explainYTDLP(err, stderr.String())
+	}
+	return stdout.Bytes(), nil
 }
 
-func formatYTDLPError(prefix string, err error, stderr string) error {
-	var execErr *exec.Error
-	if errors.As(err, &execErr) {
-		return fmt.Errorf("%s: yt-dlp is required for platform URLs; install yt-dlp and try again", prefix)
-	}
-	if stderr != "" {
-		return fmt.Errorf("%s: yt-dlp failed: %s", prefix, stderr)
-	}
-	return fmt.Errorf("%s: yt-dlp failed: %w", prefix, err)
+// lines calls each for every whole line that is written to it.
+type lines struct {
+	each func(string)
+	rest []byte
 }
 
-func isHTTPPlatformSource(source string) bool {
-	lower := strings.ToLower(source)
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+func (l *lines) Write(p []byte) (int, error) {
+	l.rest = append(l.rest, p...)
+	for {
+		line, rest, whole := bytes.Cut(l.rest, []byte("\n"))
+		if !whole {
+			return len(p), nil
+		}
+		l.rest = rest
+		l.each(string(line))
+	}
+}
+
+func explainYTDLP(err error, stderr string) error {
+	var missing *exec.Error
+	if errors.As(err, &missing) {
+		return fmt.Errorf("links need yt-dlp: %s", install.How("yt-dlp"))
+	}
+	said := lastSaid(stderr)
+	switch {
+	case said == "":
+		return fmt.Errorf("can't get that link. yt-dlp didn't work: %w", err)
+	case strings.HasPrefix(said, "Unsupported URL"):
+		return errors.New("there is no video behind that link, or yt-dlp can't find it")
+	}
+	return fmt.Errorf("can't get that link. yt-dlp says: %s", said)
+}
+
+// lastSaid is the last thing yt-dlp complained about, without what only its authors can use.
+func lastSaid(stderr string) string {
+	all := strings.Split(strings.TrimSpace(stderr), "\n")
+	said := all[len(all)-1]
+	for i := len(all) - 1; i >= 0; i-- {
+		if e, ok := strings.CutPrefix(all[i], "ERROR: "); ok {
+			said = e
+			break
+		}
+	}
+	if strings.HasPrefix(said, "[") { // [youtube] aqz-KE-bpKQ: Video unavailable
+		if _, message, ok := strings.Cut(said, ": "); ok {
+			said = message
+		}
+	}
+	for _, noise := range []string{" (caused by ", "; please report this issue", " Use --"} {
+		said, _, _ = strings.Cut(said, noise)
+	}
+	return printable(said)
 }

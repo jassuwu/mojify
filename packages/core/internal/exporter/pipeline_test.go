@@ -111,7 +111,7 @@ func TestRunExportFramePipelineWritesFramesAndUpdatesProgress(t *testing.T) {
 	writes := make([][]byte, 0, len(frames))
 	progress := &countingProgress{}
 
-	written, err := runExportFramePipeline(context.Background(), exportFramePipelineOptions{
+	written, err := runExportFramePipeline(context.Background(), exportFramePipelineOptions[render.RGBFrame]{
 		Workers: 2,
 		ReadFrame: func() (render.RGBFrame, error) {
 			if next == len(frames) {
@@ -147,7 +147,7 @@ func TestRunExportFramePipelineWritesFramesAndUpdatesProgress(t *testing.T) {
 func TestRunExportFramePipelineReturnsProcessErrorWithoutHanging(t *testing.T) {
 	wantErr := errors.New("process failed")
 
-	_, err := runPipelineWithTimeout(t, exportFramePipelineOptions{
+	_, err := runPipelineWithTimeout(t, exportFramePipelineOptions[render.RGBFrame]{
 		Workers:   2,
 		ReadFrame: finiteFrameReader(3),
 		NewProcessor: processorFactory(func(index int, frame render.RGBFrame) ([]byte, error) {
@@ -169,7 +169,7 @@ func TestRunExportFramePipelineReturnsReadErrorWithoutHanging(t *testing.T) {
 	wantErr := errors.New("decode failed")
 	reads := 0
 
-	_, err := runPipelineWithTimeout(t, exportFramePipelineOptions{
+	_, err := runPipelineWithTimeout(t, exportFramePipelineOptions[render.RGBFrame]{
 		Workers: 2,
 		ReadFrame: func() (render.RGBFrame, error) {
 			if reads == 1 {
@@ -193,7 +193,7 @@ func TestRunExportFramePipelineReturnsReadErrorWithoutHanging(t *testing.T) {
 func TestRunExportFramePipelineReturnsWriteErrorWithoutHanging(t *testing.T) {
 	wantErr := errors.New("encoder failed")
 
-	_, err := runPipelineWithTimeout(t, exportFramePipelineOptions{
+	_, err := runPipelineWithTimeout(t, exportFramePipelineOptions[render.RGBFrame]{
 		Workers:      2,
 		ReadFrame:    finiteFrameReader(3),
 		NewProcessor: processorFactory(func(index int, frame render.RGBFrame) ([]byte, error) { return []byte{byte(index)}, nil }),
@@ -209,10 +209,10 @@ func TestRunExportFramePipelineReturnsWriteErrorWithoutHanging(t *testing.T) {
 func TestRunExportFramePipelineCreatesProcessorPerWorker(t *testing.T) {
 	var created atomic.Int32
 
-	written, err := runPipelineWithTimeout(t, exportFramePipelineOptions{
+	written, err := runPipelineWithTimeout(t, exportFramePipelineOptions[render.RGBFrame]{
 		Workers:   3,
 		ReadFrame: finiteFrameReader(3),
-		NewProcessor: func() (exportFrameProcessor, error) {
+		NewProcessor: func() (exportFrameProcessor[render.RGBFrame], error) {
 			created.Add(1)
 			return func(index int, frame render.RGBFrame) ([]byte, error) {
 				return []byte{byte(index)}, nil
@@ -257,7 +257,7 @@ func TestReadExportFramesWaitsForInFlightPermit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	jobs := make(chan exportFrameJob, 10)
+	jobs := make(chan exportFrameJob[render.RGBFrame], 10)
 	readErr := make(chan error, 1)
 	permits := make(chan struct{}, 2)
 	permits <- struct{}{}
@@ -304,8 +304,8 @@ func finiteFrameReader(total int) func() (render.RGBFrame, error) {
 	}
 }
 
-func processorFactory(processor exportFrameProcessor) func() (exportFrameProcessor, error) {
-	return func() (exportFrameProcessor, error) {
+func processorFactory(processor exportFrameProcessor[render.RGBFrame]) func() (exportFrameProcessor[render.RGBFrame], error) {
+	return func() (exportFrameProcessor[render.RGBFrame], error) {
 		return processor, nil
 	}
 }
@@ -323,7 +323,7 @@ func waitForReads(t *testing.T, reads *atomic.Int32, want int32) {
 	t.Fatalf("reads = %d, want at least %d", reads.Load(), want)
 }
 
-func runPipelineWithTimeout(t *testing.T, options exportFramePipelineOptions) (int, error) {
+func runPipelineWithTimeout(t *testing.T, options exportFramePipelineOptions[render.RGBFrame]) (int, error) {
 	t.Helper()
 
 	type result struct {

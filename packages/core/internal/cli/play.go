@@ -6,22 +6,33 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	xterm "golang.org/x/term"
 
+	"github.com/jass/mojify/packages/core/internal/exporter"
 	"github.com/jass/mojify/packages/core/internal/media"
+	"github.com/jass/mojify/packages/core/internal/paint"
 	"github.com/jass/mojify/packages/core/internal/playback"
 	"github.com/jass/mojify/packages/core/internal/player"
 	"github.com/jass/mojify/packages/core/internal/render"
+	"github.com/jass/mojify/packages/core/internal/termcaps"
 	"github.com/jass/mojify/packages/core/internal/terminal"
 )
 
 type PlayOptions struct {
-	Stats   bool
-	NoAudio bool
-	Recipe  render.Recipe
+	Stats     bool
+	AllStats  bool
+	NoAudio   bool
+	Loop      bool
+	HasAt     bool
+	AtSeconds float64
+	Recipe    render.Recipe
 }
 
 type playRunnerOptions struct {
@@ -45,151 +56,178 @@ func runPlayWithOptions(ctx context.Context, inputPath string, stdin *os.File, s
 		return err
 	}
 	defer resolved.Cleanup()
-	if resolved.Kind == sourceKindStill {
-		return fmt.Errorf("still image sources cannot be played; use mojify export <source> <output> instead")
-	}
-	inputPath = resolved.Path
 
 	probe := runnerOptions.Probe
 	if probe == nil {
 		probe = media.ProbeContext
 	}
-	info, err := probe(ctx, inputPath)
+	info, err := probe(ctx, resolved.Path)
 	if err != nil {
-		return fmt.Errorf("probe input: %w", err)
+		err = explainSource(resolved.Path, err)
+		if how := howToPlayAll(resolved.Path); how != "" {
+			return &sourceError{err.Error() + ". " + how, err}
+		}
+		return err
+	}
+	if err := exporter.CheckTimes(info, options.HasAt, options.AtSeconds, false); err != nil {
+		return err
 	}
 
-	cols, rows, err := xterm.GetSize(int(stdin.Fd()))
-	if err != nil {
-		cols, rows = 120, 40
-	}
-	grid := render.FitGrid(
-		render.InputSize{Width: info.Width, Height: info.Height},
-		render.TerminalSize{Cols: cols, Rows: rows - 1},
-	)
+	// A closed window or a kill has to end up in the same place as q: with the terminal given back.
+	signals := watchSignals(cancel)
+	defer signals.stop()
+
 	var metrics *playback.Metrics
 	if options.Stats {
-		metrics = playback.NewMetrics(grid.Cols, grid.Rows)
+		metrics = playback.NewMetrics(0, 0)
+	}
+	film := player.Options{
+		Path: resolved.Path, Info: info, Metrics: metrics,
+		Resized: signals.resized, Continued: signals.continued,
+		At: options.AtSeconds, Still: info.Still || info.FrameCount == 1 && !info.HasAudio,
+		Open: func(ctx context.Context, o media.PictureOptions) (player.Film, error) {
+			return media.OpenPicture(ctx, o)
+		},
 	}
 
-	decodeWidth := min(info.Width, 640)
-	decodeHeight := max(1, decodeWidth*info.Height/info.Width)
-	cmd, pipe, err := media.StartDecoderContext(ctx, inputPath, decodeWidth, decodeHeight)
+	caps, screen, giveBack, err := openScreen(stdin, stdout, signals, &film)
 	if err != nil {
-		return fmt.Errorf("start decoder: %w", err)
+		return err
 	}
-	decoderCleaned := false
-	defer func() {
-		if !decoderCleaned {
-			_ = cleanupDecoder(cmd, pipe)
-		}
-	}()
+	defer giveBack()
+	film.Screen = screen
+	watched := screen.Events() != nil
+	film.Hints, film.Smaller = watched, smallerText(caps, runtime.GOOS)
+	film.Loop = options.Loop || info.Animation && watched // into a file it goes once, or it would never end
+	film.Behind = caps.Background
+	film.Looks, film.Look = looks(options.Recipe, caps)
 
-	frames := make(chan render.CharacterFrame, 12)
-	renderErr := make(chan error, 1)
-	renderDone := make(chan struct{})
-	renderer := render.NewRenderer(recipeOrDefault(options.Recipe))
+	var warnings []string
+	sound := !options.NoAudio && info.HasAudio
+	if sound && caps.Remote && os.Getenv("PULSE_SERVER") == "" {
+		// It would play in the room where the server is.
+		sound = false
+		warnings = append(warnings, "no sound over ssh")
+	}
+	if sound {
+		film.OpenSound = func(ctx context.Context, at float64) (player.Sound, error) {
+			s, err := media.OpenSound(ctx, resolved.Path, at)
+			if err != nil { // a nil *media.Sound would be a Sound that isn't nil
+				return nil, err
+			}
+			return s, nil
+		}
+	}
+
 	if metrics != nil {
 		metrics.Start(time.Now())
 	}
-	go func() {
-		defer close(renderDone)
-		defer close(frames)
-		for {
-			rgb, err := media.ReadRawFrame(pipe, decodeWidth, decodeHeight)
-			if err != nil {
-				if err != io.EOF {
-					renderErr <- fmt.Errorf("read decoded frame: %w", err)
-				}
-				return
-			}
-			start := time.Now()
-			frame := renderer.Render(rgb, grid)
-			if metrics != nil {
-				metrics.RecordRendered(time.Since(start))
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case frames <- frame:
-			}
-		}
-	}()
-
-	presenter := terminal.Presenter{Out: stdout, Metrics: metrics}
-	if err := presenter.Start(); err != nil {
-		return err
-	}
-	presenterStopped := false
-	defer func() {
-		if !presenterStopped {
-			_ = presenter.Stop()
-		}
-	}()
-
-	audio := newPlaybackAudio(playbackAudioOptions{
-		Enabled:   !options.NoAudio,
-		HasStream: info.HasAudio,
-	})
-
-	controls, stopControls, err := startPlaybackControls(ctx, cancel, stdin, audio)
-	if err != nil {
-		return err
-	}
-	controlsStopped := false
-	defer func() {
-		if !controlsStopped {
-			stopControls()
-		}
-	}()
-
-	audio.Start(ctx, inputPath)
-	for _, warning := range audio.DrainWarnings() {
-		fmt.Fprintln(stderr, warning)
-	}
-	defer audio.Stop()
-
-	playErr := player.PlayWithControls(ctx, frames, &presenter, info.FPS, controls, metrics)
-	audio.Stop()
-	ctxErr := ctx.Err()
-	if ctxErr != nil || playErr != nil {
-		cancel()
-		_ = pipe.Close()
-	}
-	<-renderDone
+	result, err := player.Play(ctx, film)
 	if metrics != nil {
 		metrics.Finish(time.Now())
 	}
+	giveBack()
+	result.Wait()
 
-	var frameErr error
-	select {
-	case err := <-renderErr:
-		frameErr = err
-	default:
-	}
-
-	shouldKillDecoder := ctxErr != nil || playErr != nil || frameErr != nil
-	var decoderErr error
-	if shouldKillDecoder {
-		cancel()
-		decoderErr = cleanupDecoder(cmd, pipe)
-	} else {
-		decoderErr = waitDecoder(cmd)
-	}
-	decoderCleaned = true
-	cancel()
-	resultErr := playbackResult(ctxErr, playErr, frameErr, decoderErr)
-	stopControls()
-	controlsStopped = true
-	if err := presenter.Stop(); err != nil && resultErr == nil {
-		resultErr = err
-	}
-	presenterStopped = true
-	for _, warning := range audio.DrainWarnings() {
+	warnings = append(warnings, result.Warnings...)
+	for _, warning := range warnings {
 		fmt.Fprintln(stderr, warning)
 	}
-	printStats(stderr, options, metrics, audio.Status())
-	return resultErr
+	if metrics != nil {
+		fmt.Fprintln(stderr, metrics.Line(info.FPS, info.Rate.Float()))
+	}
+	printStats(stderr, options, metrics, playbackAudioStatus{
+		Enabled:      !options.NoAudio,
+		HasStream:    info.HasAudio,
+		Started:      result.SoundStarted,
+		WarningCount: len(result.Warnings),
+	})
+	if err == nil && result.Interrupted {
+		return ErrInterrupted
+	}
+	return err
+}
+
+// openScreen takes over the terminal, or, when the output is a file or a pipe, just writes to it.
+func openScreen(stdin *os.File, stdout io.Writer, signals *playSignals, film *player.Options) (termcaps.Caps, player.Screen, func(), error) {
+	out, ok := stdout.(*os.File)
+	if !ok || !xterm.IsTerminal(int(out.Fd())) {
+		cols, rows, err := xterm.GetSize(int(stdin.Fd()))
+		if err != nil {
+			cols, rows = 120, 40
+		}
+		film.Features = terminal.Features{Colors: termcaps.TrueColor, Sync: true, Draws: func(rune) bool { return true }}
+		caps := termcaps.Caps{Colors: termcaps.TrueColor, Sets: termcaps.ASCII | termcaps.Blocks | termcaps.Quadrants}
+		return caps, &plainScreen{w: stdout, cols: cols, rows: rows}, func() {}, nil
+	}
+	caps, early := termcaps.Probe(stdin, out, os.Getenv, 0)
+	film.Remote = caps.Remote
+	film.Features = features(caps)
+	if caps.CellW > 0 {
+		if a := float64(caps.CellH) / float64(caps.CellW); a > 1.5 && a < 3 {
+			film.CellAspect = a
+		}
+	}
+	tty, err := terminal.OpenTTY(stdin, out)
+	if err != nil {
+		return caps, nil, nil, err
+	}
+	if err := tty.Start(early); err != nil {
+		tty.Close()
+		return caps, nil, nil, err
+	}
+	film.Suspend = tty.Suspend
+	film.Retake = func() error {
+		tty.Stop()
+		return tty.Start(nil)
+	}
+	done := make(chan struct{})
+	if caps.Multiplexer == "tmux" {
+		film.Crowded = watchTmux(done)
+		film.CellRoom = tmuxCellRoom
+	}
+	given := false
+	return caps, tty, func() {
+		if !given {
+			given = true
+			close(done)
+			tty.Stop()
+			tty.Close()
+		}
+	}, nil
+}
+
+func features(caps termcaps.Caps) terminal.Features {
+	f := terminal.Features{Colors: caps.Colors, Sync: caps.Sync, REP: caps.REP, Seams: caps.Seams, Draws: caps.Draws}
+	if caps.Multiplexer == "tmux" {
+		// When a synchronized update ends, tmux draws the whole pane again: at 200x56 that is 840 KB for
+		// every frame, however little has changed. Without it tmux passes on about what it gets.
+		f.Sync = false
+	}
+	return f
+}
+
+// smallerText is what to do for smaller text. Over ssh nobody knows what keyboard that is.
+func smallerText(caps termcaps.Caps, system string) string {
+	switch {
+	case caps.Remote:
+		return "smaller text"
+	case system == "darwin":
+		return "⌘−"
+	}
+	return "ctrl−"
+}
+
+// looks lists what r goes through, and says which one to begin with.
+func looks(recipe render.Recipe, caps termcaps.Caps) (list []player.Look, first int) {
+	options := paintOptions(caps)
+	for i, name := range render.RecipePresetNames() {
+		if name == recipeOrDefault(recipe).Name {
+			first = i
+		}
+		list = append(list, player.Look{Name: name, New: func() (render.Painter, error) { return paint.New("recipe:"+name, options) }})
+	}
+	return list, first
 }
 
 func recipeOrDefault(recipe render.Recipe) render.Recipe {
@@ -199,20 +237,111 @@ func recipeOrDefault(recipe render.Recipe) render.Recipe {
 	return recipe
 }
 
-func cleanupDecoder(cmd *exec.Cmd, pipe io.Closer) error {
-	_ = pipe.Close()
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
+// sourceError says what is wrong with a file in plain words and keeps what the tool said.
+type sourceError struct {
+	message string
+	cause   error
+}
+
+func (e *sourceError) Error() string { return e.message }
+func (e *sourceError) Unwrap() error { return e.cause }
+
+// howToPlayAll says how to play the films in a folder. It is empty for anything else.
+func howToPlayAll(path string) string {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return ""
 	}
-	return cmd.Wait()
+	films, most := map[string]int{}, ""
+	for _, entry := range entries {
+		ext := filepath.Ext(entry.Name())
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") ||
+			!slices.Contains([]string{".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".gif"}, strings.ToLower(ext)) {
+			continue
+		}
+		if films[ext]++; films[ext] > films[most] {
+			most = ext
+		}
+	}
+	if most == "" {
+		return ""
+	}
+	return fmt.Sprintf(`for all films in it: for f in %s/*%s; do mojify "$f"; done`, forShell(filepath.Clean(path)), most)
 }
 
-func waitDecoder(cmd *exec.Cmd) error {
-	return cmd.Wait()
+// forShell quotes a path if a shell would make something else of it.
+func forShell(path string) string {
+	if strings.ContainsFunc(path, func(r rune) bool {
+		return r < 0x80 && !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-+,:@", r)
+	}) {
+		return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	}
+	return path
 }
 
+func explainSource(path string, err error) error {
+	name := filepath.Base(path)
+	say := func(format string, args ...any) error { return &sourceError{fmt.Sprintf(format, args...), err} }
+	var missing *media.MissingError
+	if errors.Is(err, context.Canceled) || errors.As(err, &missing) {
+		return err
+	}
+	file, statErr := os.Stat(path)
+	switch {
+	case errors.Is(statErr, os.ErrNotExist):
+		return say("there is no file %s", path)
+	case statErr != nil:
+		return say("can't open %s: %v", path, statErr)
+	case file.IsDir():
+		return say("%s is a folder", name)
+	case file.Size() == 0:
+		return say("%s is empty", name)
+	}
+	if f, openErr := os.Open(path); errors.Is(openErr, os.ErrPermission) {
+		return say("no permission to read %s", name)
+	} else if openErr == nil {
+		f.Close()
+	}
+	if errors.Is(err, media.ErrNoPicture) {
+		return say("there is no picture in %s, only sound", name)
+	}
+	if errors.Is(err, media.ErrOldFFmpeg) {
+		return say("%s is stored in tiles, and this ffmpeg is too old to put them together. version 7 can", name)
+	}
+	var tool *media.ToolError
+	if !errors.As(err, &tool) {
+		return say("can't read %s: %s", name, printable(err.Error()))
+	}
+	for _, sign := range []string{"Invalid data found", "moov atom not found", "Could not find codec parameters", "End of file"} {
+		if strings.Contains(tool.Said, sign) {
+			return say("%s is broken, or isn't a video", name)
+		}
+	}
+	return say("can't read %s. %s", name, printable(tool.Error()))
+}
+
+// plainScreen writes the film to something that isn't a terminal.
+type plainScreen struct {
+	w          io.Writer
+	cols, rows int
+}
+
+func (s *plainScreen) Events() <-chan terminal.Event { return nil }
+func (s *plainScreen) Size() (cols, rows int)        { return s.cols, s.rows }
+func (s *plainScreen) Write(p []byte) (int, error)   { return s.w.Write(p) }
+func (s *plainScreen) Abort()                        {}
+func (s *plainScreen) Watch(int)                     {}
+
+type playbackAudioStatus struct {
+	Enabled      bool
+	HasStream    bool
+	Started      bool
+	WarningCount int
+}
+
+// printStats prints all there is to know about how it went.
 func printStats(w io.Writer, options PlayOptions, metrics *playback.Metrics, audioStatus playbackAudioStatus) {
-	if !options.Stats || metrics == nil {
+	if !options.AllStats || metrics == nil {
 		return
 	}
 	fmt.Fprintln(w)
@@ -220,83 +349,14 @@ func printStats(w io.Writer, options PlayOptions, metrics *playback.Metrics, aud
 	printAudioStats(w, audioStatus)
 }
 
-type audioPauseTarget interface {
-	TogglePause()
-}
-
-func startPlaybackControls(ctx context.Context, cancel context.CancelFunc, stdin *os.File, audio audioPauseTarget) (<-chan player.Control, func(), error) {
-	fd := int(stdin.Fd())
-	if !xterm.IsTerminal(fd) {
-		return nil, func() {}, nil
+func printAudioStats(w io.Writer, status playbackAudioStatus) {
+	if w == nil {
+		return
 	}
-
-	state, err := xterm.MakeRaw(fd)
-	if err != nil {
-		return nil, nil, fmt.Errorf("enable playback controls: %w", err)
-	}
-
-	controlCtx, stopControls := context.WithCancel(ctx)
-	terminalControls := make(chan terminal.Control, 4)
-	playerControls := make(chan player.Control, 4)
-
-	go terminal.ReadControls(controlCtx, stdin, terminalControls)
-	go bridgeTerminalControls(controlCtx, cancel, terminalControls, playerControls, audio)
-
-	cleanup := func() {
-		stopControls()
-		_ = xterm.Restore(fd, state)
-	}
-	return playerControls, cleanup, nil
-}
-
-func bridgeTerminalControls(ctx context.Context, cancel context.CancelFunc, in <-chan terminal.Control, out chan<- player.Control, audio audioPauseTarget) {
-	defer close(out)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case control, ok := <-in:
-			if !ok {
-				return
-			}
-			var playerControl player.Control
-			switch control {
-			case terminal.Quit:
-				playerControl = player.Quit
-				cancel()
-			case terminal.TogglePause:
-				if audio != nil {
-					audio.TogglePause()
-				}
-				playerControl = player.TogglePause
-			default:
-				continue
-			}
-			select {
-			case out <- playerControl:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}
-}
-
-func playbackResult(ctxErr error, playErr error, renderErr error, decoderErr error) error {
-	wasCancelled := ctxErr != nil || errors.Is(playErr, player.ErrCancelled) || errors.Is(playErr, player.ErrQuit)
-	if errors.Is(playErr, player.ErrCancelled) || errors.Is(playErr, player.ErrQuit) {
-		playErr = nil
-	}
-	if playErr != nil {
-		return playErr
-	}
-	if wasCancelled {
-		return nil
-	}
-	if renderErr != nil {
-		return renderErr
-	}
-	if decoderErr != nil && !wasCancelled {
-		return fmt.Errorf("decoder failed: %w", decoderErr)
-	}
-	return nil
+	enabled := map[bool]string{true: "enabled", false: "disabled"}
+	yes := map[bool]string{true: "yes", false: "no"}
+	fmt.Fprintf(w, "audio: %s\n", enabled[status.Enabled])
+	fmt.Fprintf(w, "audio stream: %s\n", yes[status.HasStream])
+	fmt.Fprintf(w, "audio started: %s\n", yes[status.Started])
+	fmt.Fprintf(w, "audio warnings: %d\n", status.WarningCount)
 }

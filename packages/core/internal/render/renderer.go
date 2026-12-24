@@ -35,7 +35,9 @@ const (
 )
 
 type Recipe struct {
-	Name      string
+	Name string
+	// Painter names a painter in package paint. None of the presets has one: Renderer draws them.
+	Painter   string
 	RampMode  RampMode
 	ColorMode ColorMode
 	EdgeMode  EdgeMode
@@ -66,7 +68,7 @@ func RecipeByName(name string) (Recipe, error) {
 			return recipe, nil
 		}
 	}
-	return Recipe{}, fmt.Errorf("unsupported recipe %q; supported recipes: %s", name, strings.Join(RecipePresetNames(), ", "))
+	return Recipe{}, fmt.Errorf("there is no recipe %q. there are %s", name, strings.Join(RecipePresetNames(), ", "))
 }
 
 func MustRecipeByName(name string) Recipe {

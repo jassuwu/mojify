@@ -35,94 +35,6 @@ func TestResolveSourceMediaLocalBypassesYTDLP(t *testing.T) {
 	}
 }
 
-func TestResolveSourceMediaClassifiesLocalStillSources(t *testing.T) {
-	staticPNGPath := filepath.Join(t.TempDir(), "static.png")
-	staticPNG := []byte{
-		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
-		0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0,
-	}
-	if err := os.WriteFile(staticPNGPath, staticPNG, 0o644); err != nil {
-		t.Fatalf("write static PNG fixture: %v", err)
-	}
-	for _, source := range []string{
-		staticPNGPath,
-		"image.png",
-		"image.jpg",
-		"image.jpeg",
-		"IMAGE.PNG",
-		"IMAGE.JPG",
-		"IMAGE.JPEG",
-	} {
-		resolved, err := resolveSourceMediaWithOptions(context.Background(), source, sourceResolverOptions{
-			YTDLPPath: "missing-yt-dlp-for-local-test",
-		})
-		if err != nil {
-			t.Fatalf("resolveSourceMediaWithOptions(%q) returned error: %v", source, err)
-		}
-		defer resolved.Cleanup()
-		if resolved.Kind != sourceKindStill {
-			t.Fatalf("Kind for %q = %s, want %s", source, resolved.Kind, sourceKindStill)
-		}
-	}
-}
-
-func TestResolveSourceMediaClassifiesLocalNonStillSourcesAsTimeBased(t *testing.T) {
-	for _, source := range []string{
-		"clip.mp4",
-		"clip.mov",
-		"clip",
-	} {
-		resolved, err := resolveSourceMediaWithOptions(context.Background(), source, sourceResolverOptions{
-			YTDLPPath: "missing-yt-dlp-for-local-test",
-		})
-		if err != nil {
-			t.Fatalf("resolveSourceMediaWithOptions(%q) returned error: %v", source, err)
-		}
-		defer resolved.Cleanup()
-		if resolved.Kind != sourceKindTimeBased {
-			t.Fatalf("Kind for %q = %s, want %s", source, resolved.Kind, sourceKindTimeBased)
-		}
-	}
-}
-
-func TestResolveSourceMediaRejectsDeferredImageSources(t *testing.T) {
-	for _, tc := range []struct {
-		source string
-		want   string
-	}{
-		{"clip.gif", "animated image sources are not supported"},
-		{"clip.apng", "animated image sources are not supported"},
-		{"clip.webp", "webp source images are not supported"},
-	} {
-		t.Run(tc.source, func(t *testing.T) {
-			_, err := resolveSourceMediaWithOptions(context.Background(), tc.source, sourceResolverOptions{
-				YTDLPPath: "missing-yt-dlp-for-local-test",
-			})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestResolveSourceMediaRejectsAPNGContentWithPNGExtension(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "animated.png")
-	data := []byte{
-		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
-		0, 0, 0, 0, 'a', 'c', 'T', 'L', 0, 0, 0, 0,
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatalf("write APNG marker fixture: %v", err)
-	}
-
-	_, err := resolveSourceMediaWithOptions(context.Background(), path, sourceResolverOptions{
-		YTDLPPath: "missing-yt-dlp-for-local-test",
-	})
-	if err == nil || !strings.Contains(err.Error(), "animated image sources are not supported") {
-		t.Fatalf("error = %v, want animated image rejection", err)
-	}
-}
-
 func TestResolveSourceMediaDownloadsHTTPSSource(t *testing.T) {
 	fake := writeFakeYTDLP(t, fakeYTDLPOptions{})
 	var stderr bytes.Buffer
@@ -143,9 +55,7 @@ func TestResolveSourceMediaDownloadsHTTPSSource(t *testing.T) {
 	if resolved.DisplayName != "Demo_Title [abc123].mp4" {
 		t.Fatalf("DisplayName = %q, want final basename", resolved.DisplayName)
 	}
-	if resolved.Kind != sourceKindTimeBased {
-		t.Fatalf("Kind = %s, want %s", resolved.Kind, sourceKindTimeBased)
-	}
+
 	if _, err := os.Stat(downloadedPath); err != nil {
 		t.Fatalf("downloaded path does not exist before cleanup: %v", err)
 	}
@@ -155,15 +65,9 @@ func TestResolveSourceMediaDownloadsHTTPSSource(t *testing.T) {
 	if _, err := os.Stat(downloadedPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("downloaded path still exists after cleanup, stat err = %v", err)
 	}
-	got := stderr.String()
-	for _, want := range []string{
-		"resolving source media: https://example.com/watch?v=demo\n",
-		"downloading source media...\n",
-		"source media ready: Demo_Title [abc123].mp4\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("stderr missing %q in %q", want, got)
-		}
+	want := "looking up https://example.com/watch?v=demo\ndownloading Demo Title\n"
+	if got := stderr.String(); got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
 
@@ -186,46 +90,25 @@ func TestResolveSourceMediaPassesExpectedYTDLPArgs(t *testing.T) {
 		t.Fatalf("yt-dlp calls = %#v, want preflight and download calls", calls)
 	}
 	got := calls[1]
-	if len(got) != 21 {
-		t.Fatalf("download args = %#v, want 21 args", got)
+	args := strings.Join(got, "\n") + "\n"
+	for _, want := range []string{
+		"--ignore-config\n", "--no-playlist\n", "--match-filters\n!is_live\n", "--restrict-filenames\n",
+		"--print\nafter_move:filepath\n", "--merge-output-format\nmp4\n",
+		"-f\nbv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b\n-S\nres:720,channels:2\n",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("download args lack %q:\n%s", want, args)
+		}
 	}
-	want := []string{
-		"--ignore-config",
-		"--no-playlist",
-		"--match-filters",
-		"!is_live",
-		"--no-progress",
-		"--paths",
-		got[6],
-		"--paths",
-		got[8],
-		"--restrict-filenames",
-		"--trim-filenames",
-		"120",
-		"--output",
-		"%(title).120B [%(id)s].%(ext)s",
-		"--print",
-		"after_move:filepath",
-		"--merge-output-format",
-		"mp4",
-		"-f",
-		"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
-		"https://example.com/watch?v=demo",
+	// Everything goes into one folder of its own, and the link isn't looked up a second time.
+	dir := filepath.Dir(resolved.Path)
+	for _, want := range []string{"--paths\nhome:" + dir + "\n", "--paths\ntemp:" + dir + "\n", "--load-info-json\n" + dir + "/"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("download args lack %q:\n%s", want, args)
+		}
 	}
-	if !strings.HasPrefix(got[6], "home:") {
-		t.Fatalf("home path arg = %q, want home:<tmp>", got[6])
-	}
-	if !strings.HasPrefix(got[8], "temp:") {
-		t.Fatalf("temp path arg = %q, want temp:<tmp>", got[8])
-	}
-	if strings.TrimPrefix(got[6], "home:") != strings.TrimPrefix(got[8], "temp:") {
-		t.Fatalf("home/temp paths differ: %q vs %q", got[6], got[8])
-	}
-	if strings.TrimPrefix(got[6], "home:") == "" {
-		t.Fatal("home path arg is empty")
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("download args mismatch:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if strings.Contains(args, "https://") {
+		t.Errorf("the download asks for the link again:\n%s", args)
 	}
 }
 
@@ -254,6 +137,10 @@ func TestResolveSourceMediaPassesExpectedYTDLPPreflightArgs(t *testing.T) {
 		"--no-progress",
 		"--dump-single-json",
 		"--skip-download",
+		"-f",
+		"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+		"-S",
+		"res:720,channels:2",
 		"https://example.com/watch?v=demo",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -266,7 +153,7 @@ func TestResolveSourceMediaRejectsPlaylistMetadata(t *testing.T) {
 	_, err := resolveSourceMediaWithOptions(context.Background(), "https://example.com/playlist", sourceResolverOptions{
 		YTDLPPath: fake.Path,
 	})
-	if err == nil || !strings.Contains(err.Error(), "playlists are not supported") {
+	if err == nil || !strings.Contains(err.Error(), "is a playlist") {
 		t.Fatalf("error = %v, want playlist rejection", err)
 	}
 }
@@ -282,7 +169,7 @@ func TestResolveSourceMediaRejectsLiveMetadata(t *testing.T) {
 		_, err := resolveSourceMediaWithOptions(context.Background(), "https://example.com/live", sourceResolverOptions{
 			YTDLPPath: fake.Path,
 		})
-		if err == nil || !strings.Contains(err.Error(), "live streams are not supported") {
+		if err == nil || !strings.Contains(err.Error(), "is live") {
 			t.Fatalf("metadata %s error = %v, want live stream rejection", metadata, err)
 		}
 	}
@@ -311,7 +198,7 @@ func TestResolveSourceMediaMissingYTDLPHasConciseError(t *testing.T) {
 	_, err := resolveSourceMediaWithOptions(context.Background(), "https://example.com/watch?v=demo", sourceResolverOptions{
 		YTDLPPath: "definitely-missing-yt-dlp",
 	})
-	if err == nil || !strings.Contains(err.Error(), "yt-dlp is required for platform URLs") {
+	if err == nil || !strings.Contains(err.Error(), "links need yt-dlp: ") {
 		t.Fatalf("error = %v, want missing yt-dlp message", err)
 	}
 }
@@ -324,7 +211,7 @@ func TestResolveSourceMediaYTDLPFailureIncludesStderr(t *testing.T) {
 	_, err := resolveSourceMediaWithOptions(context.Background(), "https://example.com/watch?v=demo", sourceResolverOptions{
 		YTDLPPath: fake.Path,
 	})
-	if err == nil || !strings.Contains(err.Error(), "unsupported url") {
+	if err == nil || err.Error() != "can't get that link. yt-dlp says: unsupported url" {
 		t.Fatalf("error = %v, want yt-dlp stderr context", err)
 	}
 }
@@ -360,7 +247,7 @@ func TestResolveSourceMediaRejectsEmptyFinalPath(t *testing.T) {
 	_, err := resolveSourceMediaWithOptions(context.Background(), "https://example.com/watch?v=demo", sourceResolverOptions{
 		YTDLPPath: fake.Path,
 	})
-	if err == nil || !strings.Contains(err.Error(), "yt-dlp did not report a downloaded source path") {
+	if err == nil || !strings.Contains(err.Error(), "can't find the download") {
 		t.Fatalf("error = %v, want empty final path rejection", err)
 	}
 }

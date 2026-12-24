@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><title>xterm check</title>
+<style>html,body{margin:0;background:#000}</style>
+<div id="t"></div>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const base = "/node_modules";
+const css = document.createElement("link"); css.rel = "stylesheet"; css.href = base + "/@xterm/xterm/css/xterm.css";
+document.head.append(css); await new Promise(r => css.onload = r);
+const { Terminal } = await import(base + "/@xterm/xterm/lib/xterm.mjs");
+const { WebglAddon } = await import(base + "/@xterm/addon-webgl/lib/addon-webgl.mjs");
+const [cols, rows] = (q.get("size") ?? "120x24").split("x").map(Number);
+const term = window.term = new Terminal({
+  cols, rows, fontFamily: q.get("font") ?? "Menlo", fontSize: Number(q.get("px") ?? 28), lineHeight: Number(q.get("lh") ?? 1),
+  minimumContrastRatio: Number(q.get("contrast") ?? 1), customGlyphs: true, rescaleOverlappingGlyphs: q.get("rescale") === "1",
+  allowProposedApi: true, cursorBlink: false, scrollback: 0, theme: { background: "#000000" },
+});
+term.open(document.getElementById("t"));
+let addon;
+// 6.0 takes a flag here, the betas after it an object. Without it the canvas can't be read.
+const old = q.get("v") === "6.0";
+try { addon = new WebglAddon(old ? true : { preserveDrawingBuffer: true, customGlyphs: true }); term.loadAddon(addon); window.how = "webgl"; }
+catch (e) { window.how = "dom: " + e; }
+const bytes = new Uint8Array(await (await fetch(q.get("file") ?? "/card.ans")).arrayBuffer());
+await new Promise(r => term.write(bytes, r));
+// A tab nobody looks at draws when it feels like it, and until then the canvas is empty. So wait for a
+// whole drawing, and then for another: the first may still be filling the glyph atlas.
+document.title = "waiting for a drawing: bring this tab to the front";
+for (let i = 0; i < 2; i++) {
+  await new Promise(r => { const l = term.onRender(e => { if (e.start === 0 && e.end === rows - 1) { l.dispose(); r(); } }); term.refresh(0, rows - 1); });
+  await new Promise(r => setTimeout(r, 300));
+}
+const d = term._core._renderService.dimensions;
+const canvas = [...document.querySelectorAll("canvas")].find(c => c.getContext("webgl2"));
+window.info = { how, dpr: devicePixelRatio, cell: d.device.cell, char: d.device.char, canvas: canvas && [canvas.width, canvas.height] };
+if (canvas) {
+  const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+  await fetch("/shot?name=" + encodeURIComponent(q.get("name") ?? "shot"), { method: "POST", body: blob });
+}
+document.title = "done";
+</script>

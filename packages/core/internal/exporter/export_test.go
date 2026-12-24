@@ -3,11 +3,13 @@ package exporter
 import (
 	"context"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jass/mojify/packages/core/internal/media"
 	"github.com/jass/mojify/packages/core/internal/render"
 )
 
@@ -128,6 +130,7 @@ func TestExportTextWritesSingleFrameFile(t *testing.T) {
 		0, 0, 0, 255, 255, 255,
 	})
 	err := exportSingleTextFrameForTest(frame, output, Options{
+		Recipe:    render.MustRecipeByName("blocks"),
 		Width:     2,
 		Overwrite: true,
 		Format: OutputFormat{
@@ -166,5 +169,48 @@ func TestExportSingleTextFrameForTestUsesSelectedRecipe(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "█") {
 		t.Fatalf("text output = %q, want block glyph", string(content))
+	}
+}
+
+func TestWhatAPhotoCanBecome(t *testing.T) {
+	photo := media.Info{Still: true}
+	for _, c := range []struct {
+		name     string
+		info     media.Info
+		hasAt    bool
+		at       float64
+		duration bool
+		want     string
+	}{
+		{"photo", photo, false, 0, false, ""},
+		{"photo at", photo, true, 1, false, "--at"},
+		{"photo for", photo, false, 0, true, "--duration"},
+		{"in time", media.Info{DurationSeconds: 10}, true, 9.9, false, ""},
+		{"too late", media.Info{DurationSeconds: 61}, true, 90, false, "1:01"},
+		{"nobody knows how long", media.Info{}, true, 90, false, ""},
+	} {
+		err := CheckTimes(c.info, c.hasAt, c.at, c.duration)
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestSteadyRate(t *testing.T) {
+	r := func(n, d int) media.Rate { return media.Rate{Num: n, Den: d} }
+	for _, c := range []struct {
+		name   string
+		info   media.Info
+		rate   float64
+		uneven bool
+	}{
+		{"film", media.Info{FPS: 24000. / 1001, Rate: r(24000, 1001)}, 24000. / 1001, false},
+		{"120 stays 120", media.Info{FPS: 120, Rate: r(60, 1)}, 120, true},
+		{"a phone's uneven film", media.Info{FPS: 13.87, Rate: r(24, 1)}, 24, true},
+		{"a gif", media.Info{FPS: 3.7, Rate: r(50, 1), Animation: true}, 50, true},
+	} {
+		if rate, uneven := steadyRate(c.info); math.Abs(rate-c.rate) > 1e-9 || uneven != c.uneven {
+			t.Errorf("%s: %v %v", c.name, rate, uneven)
+		}
 	}
 }

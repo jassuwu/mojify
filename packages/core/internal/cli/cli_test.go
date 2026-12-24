@@ -1,17 +1,130 @@
 package cli
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/jass/mojify/packages/core/internal/render"
 )
 
-func TestParseBareCommandShowsHelp(t *testing.T) {
-	cmd, err := Parse([]string{})
-	if err != nil {
-		t.Fatalf("Parse returned error: %v", err)
+func TestBareCommandWelcomes(t *testing.T) {
+	cmd, err := Parse(nil)
+	if err != nil || cmd.Kind != WelcomeCommand {
+		t.Fatalf("Parse() = %v, %v, want the welcome", cmd.Kind, err)
 	}
-	if cmd.Kind != HelpCommand {
-		t.Fatalf("Kind = %v, want %v", cmd.Kind, HelpCommand)
+	text := WelcomeText()
+	if n := strings.Count(text, "\n"); n > 8 {
+		t.Errorf("the welcome has %d lines, that is a manual", n)
+	}
+	for _, want := range []string{"mojify film.mp4", "mojify --help", `mojify "https://`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the welcome doesn't mention %q", want)
+		}
+	}
+}
+
+func inTempDir(t *testing.T) {
+	t.Helper()
+	before, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(before) })
+}
+
+func TestAFileOrALinkIsPlayed(t *testing.T) {
+	inTempDir(t)
+	for _, name := range []string{"film.mp4", "-dash.mp4", "with: colon.mp4", "plya"} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		args   []string
+		input  string
+		recipe string
+	}{
+		{[]string{"film.mp4"}, "film.mp4", "default"},
+		{[]string{"film.mp4", "--recipe", "mono"}, "film.mp4", "mono"},
+		{[]string{"--recipe=mono", "film.mp4"}, "film.mp4", "mono"},
+		{[]string{"--no-audio", "--recipe", "blocks", "film.mp4"}, "film.mp4", "blocks"},
+		{[]string{"https://example.com/watch?v=1"}, "https://example.com/watch?v=1", "default"},
+		{[]string{"."}, ".", "default"}, // the player has words for a folder
+		{[]string{"-dash.mp4"}, "-dash.mp4", "default"},
+		{[]string{"--", "-dash.mp4"}, "-dash.mp4", "default"},
+		{[]string{"with: colon.mp4"}, "with: colon.mp4", "default"},
+		{[]string{"plya"}, "plya", "default"}, // a file is a file, even if it looks like a typo
+	} {
+		cmd, err := Parse(c.args)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", c.args, err)
+			continue
+		}
+		if cmd.Kind != PlayCommand || cmd.InputPath != c.input || cmd.Play.Recipe.Name != c.recipe {
+			t.Errorf("Parse(%q) = %v %q %s", c.args, cmd.Kind, cmd.InputPath, cmd.Play.Recipe.Name)
+		}
+	}
+}
+
+// Whatever was typed wrong: one line that says what, and what to do.
+func TestMistakesGetOneLine(t *testing.T) {
+	inTempDir(t)
+	if err := os.WriteFile("film.mp4", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ line, want string }{
+		{"plya film.mp4", "play?"},
+		{"exprot film.mp4 x.gif", "export?"},
+		{"nope.mp4", "no file nope.mp4"},
+		{"youtu.be/dQw4w9WgXcQ", "https://"},
+		{"www.example.com", "https://"},
+		{"banana", "mojify --help"},
+		{"film.mp4 --recip letters", "--recipe?"},
+		{"film.mp4 --banana", "mojify --help"},
+		{"film.mp4 --width 80", "for export"},
+		{"export film.mp4 x.gif --no-audio", "for play"},
+		{"film.mp4 x.gif", "mojify export film.mp4 x.gif"},
+		{"film.mp4 film.mp4", "one film"},
+		{"film.mp4 --recipe", "--recipe needs"},
+		{"film.mp4 --recipe banana", "default, mono"},
+		{"film.mp4 --at soon", "1:30"},
+		{"film.mp4 --stats=most", "most"},
+		{"play", "mojify play film.mp4"},
+		{"export", "mojify export film.mp4"},
+		{"-", "file first"},
+	} {
+		_, err := Parse(strings.Fields(c.line))
+		if err == nil {
+			t.Errorf("mojify %s went through", c.line)
+			continue
+		}
+		if s := err.Error(); !strings.Contains(s, c.want) || strings.Contains(s, "\n") {
+			t.Errorf("mojify %s says %q, want one line with %q", c.line, s, c.want)
+		}
+	}
+}
+
+func TestPlayOptions(t *testing.T) {
+	cmd, err := Parse([]string{"play", "clip.mp4", "--loop", "--at", "1:23", "--stats=all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := cmd.Play; !p.Loop || !p.HasAt || p.AtSeconds != 83 || !p.Stats || !p.AllStats {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestDefaultIsStillARecipe(t *testing.T) {
+	cmd, err := Parse([]string{"play", "--recipe", "default", "clip.mp4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Play.Recipe != render.DefaultRecipe() || cmd.Play.Recipe.Name != "default" {
+		t.Fatalf("got %+v", cmd.Play.Recipe)
 	}
 }
 
@@ -118,15 +231,22 @@ func TestParseDoctorCommand(t *testing.T) {
 func TestParseDoctorRejectsArgumentsAndOptions(t *testing.T) {
 	for _, args := range [][]string{
 		{"doctor", "--json"},
-		{"doctor", "--help"},
 		{"doctor", "ffmpeg"},
 	} {
 		_, err := Parse(args)
 		if err == nil {
 			t.Fatalf("Parse(%v) returned nil error", args)
 		}
-		if !strings.Contains(err.Error(), "doctor accepts no arguments or options") {
-			t.Fatalf("Parse(%v) error = %q, want doctor rejection", args, err.Error())
+	}
+}
+
+func TestEveryCommandAnswersHelp(t *testing.T) {
+	for _, name := range []string{"play", "probe", "export", "doctor"} {
+		for _, flag := range []string{"-h", "--help"} {
+			cmd, err := Parse([]string{name, flag})
+			if err != nil || cmd.Kind != HelpCommand {
+				t.Errorf("Parse(%s %s) = %v, %v, want help", name, flag, cmd.Kind, err)
+			}
 		}
 	}
 }
@@ -257,6 +377,16 @@ func TestParseExportStatsAndWorkers(t *testing.T) {
 	}
 }
 
+func TestParseExportStatsAll(t *testing.T) {
+	cmd, err := Parse([]string{"export", "--stats=all", "film.mp4", "out.mp4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cmd.Export.Stats || !cmd.Export.AllStats {
+		t.Fatalf("export = %+v, want all stats", cmd.Export)
+	}
+}
+
 func TestParseExportRejectsDuplicateStats(t *testing.T) {
 	_, err := Parse([]string{"export", "--stats", "clip.mov", "--stats", "clip.mp4"})
 	if err == nil {
@@ -305,8 +435,8 @@ func TestParseRecipeRejectsUnknownBeforeCommandExecution(t *testing.T) {
 	if err == nil {
 		t.Fatal("Parse returned nil error for unknown recipe")
 	}
-	if !strings.Contains(err.Error(), `unsupported recipe "banana"`) {
-		t.Fatalf("error = %v, want unsupported recipe", err)
+	if !strings.Contains(err.Error(), `"banana"`) {
+		t.Fatalf("error = %v, want it to name the recipe", err)
 	}
 	if !strings.Contains(err.Error(), "default, mono, ascii, blocks") {
 		t.Fatalf("error = %v, want supported recipe list", err)
@@ -318,7 +448,7 @@ func TestParseProbeRejectsRecipe(t *testing.T) {
 	if err == nil {
 		t.Fatal("Parse returned nil error for probe --recipe")
 	}
-	if !strings.Contains(err.Error(), "probe does not accept --recipe") {
+	if !strings.Contains(err.Error(), "probe has no --recipe") {
 		t.Fatalf("error = %v, want probe --recipe rejection", err)
 	}
 }
@@ -328,7 +458,7 @@ func TestParseRecipeRequiresValue(t *testing.T) {
 	if err == nil {
 		t.Fatal("Parse returned nil error for missing recipe value")
 	}
-	if !strings.Contains(err.Error(), "play requires a value for --recipe") {
+	if !strings.Contains(err.Error(), "--recipe needs a name") {
 		t.Fatalf("error = %v, want missing recipe value", err)
 	}
 }
@@ -338,9 +468,6 @@ func TestParseMissingInput(t *testing.T) {
 	if err == nil {
 		t.Fatal("Parse returned nil error for missing input")
 	}
-	if !strings.Contains(err.Error(), "source input") {
-		t.Fatalf("missing input error = %q, want source input wording", err.Error())
-	}
 }
 
 func TestParseExportMissingOutput(t *testing.T) {
@@ -348,17 +475,8 @@ func TestParseExportMissingOutput(t *testing.T) {
 	if err == nil {
 		t.Fatal("Parse returned nil error for missing export output")
 	}
-	if strings.Contains(err.Error(), "MP4") {
-		t.Fatalf("missing output error = %q, want format-neutral wording", err.Error())
-	}
-	if strings.Contains(err.Error(), "input media path") {
-		t.Fatalf("missing output error = %q, want source input wording", err.Error())
-	}
-	if !strings.Contains(err.Error(), "source input") {
-		t.Fatalf("missing output error = %q, want source input wording", err.Error())
-	}
-	if !strings.Contains(err.Error(), "output path") {
-		t.Fatalf("missing output error = %q, want output path wording", err.Error())
+	if !strings.Contains(err.Error(), "mojify export clip.mov") {
+		t.Fatalf("missing output error = %q, want an example with the film in it", err.Error())
 	}
 }
 
@@ -412,7 +530,7 @@ func TestParseRejectsUnsupportedProtocolInputs(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Parse accepted unsupported %s input %q", command, input)
 			}
-			if !strings.Contains(err.Error(), "local source paths or HTTP(S) platform URLs only") {
+			if !strings.Contains(err.Error(), input) && input != "-" {
 				t.Fatalf("unsupported %s input error = %q, want source wording", command, err.Error())
 			}
 		}
@@ -556,58 +674,28 @@ func TestParseExportRejectsUnknownOption(t *testing.T) {
 	}
 }
 
-func TestHelpTextMentionsCommands(t *testing.T) {
+func TestHelpMentionsEverything(t *testing.T) {
 	help := HelpText()
-	for _, want := range []string{
-		"mojify play [--stats] [--no-audio] [--recipe <name>] <source>",
-		"Play source media in the terminal",
-		"mojify --version",
-		"mojify probe <source>",
-		"Print source media and render metadata",
-		"mojify export [options] <source> <output>",
-		"Export Mojify output to a supported file format",
-		"mojify doctor",
-		"Check runtime dependency health",
-		"<source> may be a local video file, local still image, or an HTTP(S) platform URL",
-		".mp4, .webm, .mov, .gif, .apng, .png, .jpg, .jpeg, .txt, .ansi",
-		"yt-dlp is required for platform URL inputs",
-		"--width <n>",
-		"--fps <n>",
-		"--bitrate <value>",
-		"--at <timestamp>",
-		"--duration <value>",
-		"--overwrite",
-		"--stats",
-		"--no-audio",
-		"--workers <n>",
-		"--recipe <name>",
-		"Built-in recipe preset: default, mono, ascii, blocks",
-		"FFmpeg and ffprobe",
-		"ffplay is required for live playback audio unless --no-audio is used",
-	} {
-		if !contains(help, want) {
-			t.Fatalf("HelpText() missing %q in:\n%s", want, help)
+	want := []string{
+		"mojify <film>", `mojify "https://`, "mojify play", "mojify export <film> <output>", "mojify probe <film>",
+		"mojify doctor", "mojify --version", "ffmpeg", "ffprobe", "ffplay", "yt-dlp",
+		"default, mono, ascii, blocks",
+		".mp4 .webm .mov .gif .apng .png .jpg .jpeg .txt .ansi",
+	}
+	var cmd Command
+	for _, name := range []string{"play", "export"} {
+		for _, f := range flagsOf(name, &cmd) {
+			want = append(want, f.name)
 		}
 	}
-}
-
-func TestHelpTextMentionsStillImageSources(t *testing.T) {
-	help := HelpText()
-	for _, want := range []string{
-		"<source> may be a local video file, local still image, or an HTTP(S) platform URL.",
-		"Still image sources can be probed and exported, but not played.",
-	} {
-		if !contains(help, want) {
-			t.Fatalf("HelpText() missing %q in:\n%s", want, help)
+	for _, w := range want {
+		if !strings.Contains(help, w) {
+			t.Errorf("the help doesn't mention %q", w)
 		}
 	}
-}
-
-func contains(s string, needle string) bool {
-	for i := 0; i+len(needle) <= len(s); i++ {
-		if s[i:i+len(needle)] == needle {
-			return true
+	for i, line := range strings.Split(help, "\n") {
+		if len(line) > 90 {
+			t.Errorf("line %d of the help is %d long: %s", i+1, len(line), line)
 		}
 	}
-	return false
 }

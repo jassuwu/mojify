@@ -8,6 +8,8 @@ is four parts: a minimal hero over an animated character-art background, one
 interactive terminal that demos every command, an install block, and a footer.
 The `probe`, `doctor`, and `.ansi` output shown in the demo is Mojify's real,
 captured output, parsed to selectable DOM at build time (not screenshots).
+The films in it are real characters too, played on a canvas (`src/lib/film.ts`), with
+the same characters as text on top to select.
 
 ## Stack
 
@@ -45,10 +47,13 @@ marketing buzzwords). Two checks enforce this:
 
 ## Assets
 
-`bun run assets` (`scripts/prepare-assets.sh`) rebuilds two committed asset sets from
+`bun run assets` (`scripts/prepare-assets.sh`) rebuilds three committed asset sets from
 Mojify's own output (their sources are gitignored and not reproducible in CI):
 
-- `public/assets/recipes/*` the four recipe clips in the demo (from `dist/redeyes*.gif`).
+- `public/assets/recipes/*` the four recipe clips (from `dist/redeyes*.gif`).
+- `public/assets/film/*` the same red eye and the export clip as characters and colors, read back
+  out of the clips by `packages/core/cmd/_recover` because the sources are gone. One file holds all
+  four looks. A browser that can't play it gets the clips above.
 - `public/assets/bg/*` the ambient background: an abstract clip run through
   `mojify export --recipe mono` at high width, kept crisp (no blur) so the characters
   read as text, not pixels.

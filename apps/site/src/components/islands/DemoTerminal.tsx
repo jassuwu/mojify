@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { commands, tokenize, type TokenKind } from "../../lib/commands";
+import { FilmPlayer, type Look } from "../../lib/film";
 
 /**
  * Renders Mojify's .ansi character frame (truecolor SGR escapes parsed to
@@ -59,7 +60,10 @@ interface Props {
 
 type TabKey = "play" | "probe" | "export" | "doctor";
 
-const RECIPES = [
+const EYE = "/assets/film/eye.film";
+const FOOD = "/assets/film/food.film";
+
+const RECIPES: { key: Look; src: string; poster: string; cmd: { raw: string } }[] = [
   { key: "default", src: "/assets/recipes/default.mp4", poster: "/assets/recipes/default-poster.webp", cmd: commands.play },
   { key: "mono", src: "/assets/recipes/mono.mp4", poster: "/assets/recipes/mono-poster.webp", cmd: commands.playMono },
   { key: "ascii", src: "/assets/recipes/ascii.mp4", poster: "/assets/recipes/ascii-poster.webp", cmd: commands.playAscii },
@@ -69,7 +73,7 @@ const RECIPES = [
 const FORMATS = [
   { key: "video", label: ".mp4", kind: "video", note: "keeps source audio", src: "/assets/export/spirited.mp4", poster: "/assets/export/spirited-poster.webp", cmd: commands.exportVideo },
   { key: "gif", label: ".gif", kind: "video", note: "no audio", src: "/assets/export/spirited.mp4", poster: "/assets/export/spirited-poster.webp", cmd: commands.exportGif },
-  { key: "image", label: ".png", kind: "image", note: "one frame", src: "/assets/export/spirited-poster.webp", cmd: commands.exportImage },
+  { key: "image", label: ".png", kind: "image", note: "one frame", src: "/assets/export/spirited.mp4", poster: "/assets/export/spirited-poster.webp", cmd: commands.exportImage },
   { key: "ansi", label: ".ansi", kind: "ansi", note: "truecolor, selectable text", cmd: commands.exportAnsi },
 ];
 
@@ -115,12 +119,128 @@ function CmdLine({ raw }: { raw: string }) {
   );
 }
 
+interface FilmProps {
+  /** the characters */
+  src: string;
+  look?: Look;
+  /** one picture that doesn't move */
+  still?: boolean;
+  label: string;
+  /** shown until the characters are there, and the video for a browser that can't play them */
+  poster: string;
+  video: string;
+}
+
+const nothingSelected = () => getSelection()?.isCollapsed ?? true;
+
+/**
+ * A film played as real characters. A click stops it, and then its text can be selected.
+ */
+function Film({ src, look = "default", still = false, label, poster, video }: FilmProps) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textRef = useRef<HTMLPreElement>(null);
+  const playerRef = useRef<FilmPlayer>(null);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const reduce = usePrefersReducedMotion();
+  const [stopped, setStopped] = useState<boolean>();
+  const paused = still || (stopped ?? reduce);
+  const [held, setHeld] = useState(false);
+  const pressed = useRef(false);
+  const [seen, setSeen] = useState(false);
+
+  useEffect(() => {
+    const box = boxRef.current!;
+    const player = new FilmPlayer(box, canvasRef.current!, textRef.current!);
+    let gone = false;
+    player.open(src).then(
+      () => {
+        if (gone) return player.close();
+        playerRef.current = player;
+        setState("ready");
+      },
+      () => !gone && setState("failed"),
+    );
+    const io = new IntersectionObserver(([e]) => setSeen(e.isIntersecting));
+    io.observe(box);
+    return () => {
+      gone = true;
+      io.disconnect();
+      player.close();
+      playerRef.current = null;
+    };
+  }, [src]);
+
+  useEffect(() => playerRef.current?.setLook(look), [look, state]);
+
+  const run = state === "ready" && seen && !paused && !held;
+  useEffect(() => {
+    if (run) playerRef.current?.play();
+    else playerRef.current?.pause();
+  }, [run, state]);
+
+  /* While text is selected the film waits. */
+  useEffect(() => {
+    if (!held) return;
+    const release = (e: Event) => {
+      if (e.type === "pointerup") pressed.current = false;
+      if (!pressed.current && nothingSelected()) setHeld(false);
+    };
+    document.addEventListener("pointerup", release);
+    document.addEventListener("selectionchange", release);
+    return () => {
+      document.removeEventListener("pointerup", release);
+      document.removeEventListener("selectionchange", release);
+    };
+  }, [held]);
+
+  if (state === "failed")
+    return paused ? (
+      <img src={poster} alt={label} className="h-full w-full object-cover" />
+    ) : (
+      <video poster={poster} src={video} muted loop playsInline autoPlay aria-label={label} className="h-full w-full object-cover" />
+    );
+  return (
+    <div
+      ref={boxRef}
+      className="group/film relative h-full w-full overflow-hidden"
+      onPointerDown={(e) => {
+        if (e.pointerType !== "mouse" || e.target !== textRef.current) return;
+        /* The text has to be there before the browser looks for what was pressed. */
+        playerRef.current?.pause();
+        pressed.current = true;
+        setHeld(true);
+      }}
+      onClick={(e) => {
+        if (!still && e.target === textRef.current && nothingSelected()) setStopped(!paused);
+      }}
+    >
+      {state === "loading" && <img src={poster} alt="" className="absolute inset-0 h-full w-full object-cover" />}
+      <canvas ref={canvasRef} role="img" aria-label={label} className="absolute max-w-none" />
+      <pre ref={textRef} aria-hidden="true" className="film-text absolute m-0 whitespace-pre" />
+      {!still && state === "ready" && (
+        <button
+          type="button"
+          onClick={() => setStopped(!paused)}
+          className={
+            "t-mono absolute bottom-3 right-3 rounded-md bg-field/70 px-2 py-1 text-prompt backdrop-blur-sm transition-opacity duration-150 hover:text-mint focus-visible:opacity-100 group-hover/film:opacity-100 " +
+            (paused ? "opacity-100" : "opacity-0")
+          }
+        >
+          {paused ? "resume" : "pause"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function DemoTerminal({ probeHtml, doctorHtml, ansiHtml }: Props) {
   const [tab, setTab] = useState<TabKey>("play");
-  const [recipe, setRecipe] = useState(0);
-  const [format, setFormat] = useState(0);
-  const reduce = usePrefersReducedMotion();
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [picked, setPicked] = useState({ play: 0, export: 0 });
+  /* The mouse over a look or a format shows it, a click keeps it. */
+  const [peek, setPeek] = useState<number>();
+  const recipe = tab === "play" ? (peek ?? picked.play) : picked.play;
+  const format = tab === "export" ? (peek ?? picked.export) : picked.export;
 
   const active =
     tab === "play"
@@ -132,37 +252,20 @@ export default function DemoTerminal({ probeHtml, doctorHtml, ansiHtml }: Props)
           : commands.doctor;
   const desc = TABS.find((t) => t.key === tab)!.desc;
 
-  useEffect(() => {
-    const v = videoRef.current;
-    if (v && !reduce) {
-      v.load();
-      v.play().catch(() => {});
-    }
-  }, [tab, recipe, format, reduce]);
-
-  function Video({ src, poster, label }: { src: string; poster: string; label: string }) {
-    if (reduce)
-      return <img src={poster} alt={label} className="h-full w-full object-cover" />;
-    return (
-      <video ref={videoRef} key={src} poster={poster} muted loop playsInline autoPlay aria-label={label} className="h-full w-full object-cover">
-        <source src={src} type="video/mp4" />
-      </video>
-    );
-  }
-
   function output() {
     if (tab === "play") {
       const r = RECIPES[recipe];
       return (
-        <Video src={r.src} poster={r.poster} label={`A clip played with the ${r.key} recipe.`} />
+        <Film key="eye" src={EYE} look={r.key} video={r.src} poster={r.poster} label={`A clip played with the ${r.key} recipe.`} />
       );
     }
     if (tab === "export") {
       const f = FORMATS[format];
       return (
         <>
-          {f.kind === "video" && <Video src={f.src!} poster={f.poster!} label={`Output exported to ${f.label}.`} />}
-          {f.kind === "image" && <img src={f.src!} alt={`Output exported to ${f.label}.`} className="h-full w-full object-cover" />}
+          {f.kind !== "ansi" && (
+            <Film key={f.kind} src={FOOD} still={f.kind === "image"} video={f.src!} poster={f.poster!} label={`Output exported to ${f.label}.`} />
+          )}
           {f.kind === "ansi" && (
             <AnsiArt html={ansiHtml} />
           )}
@@ -182,15 +285,15 @@ export default function DemoTerminal({ probeHtml, doctorHtml, ansiHtml }: Props)
 
   const subChips =
     tab === "play"
-      ? RECIPES.map((r, i) => ({ label: r.key, on: i === recipe, set: () => setRecipe(i) }))
+      ? RECIPES.map((r, i) => ({ label: r.key, on: i === recipe, set: () => setPicked({ ...picked, play: i }) }))
       : tab === "export"
-        ? FORMATS.map((f, i) => ({ label: f.label, on: i === format, set: () => setFormat(i) }))
+        ? FORMATS.map((f, i) => ({ label: f.label, on: i === format, set: () => setPicked({ ...picked, export: i }) }))
         : [];
 
   return (
-    <div>
+    <div className="demo-grid">
       {/* command menu */}
-      <div role="tablist" aria-label="Mojify commands" className="flex flex-wrap gap-2">
+      <div role="tablist" aria-label="Mojify commands" className="flex flex-wrap gap-2 [grid-area:tabs]">
         {TABS.map((t) => {
           const on = t.key === tab;
           return (
@@ -199,7 +302,10 @@ export default function DemoTerminal({ probeHtml, doctorHtml, ansiHtml }: Props)
               type="button"
               role="tab"
               aria-selected={on}
-              onClick={() => setTab(t.key)}
+              onClick={() => {
+                setTab(t.key);
+                setPeek(undefined);
+              }}
               className={
                 "t-mono-cmd rounded-lg border px-4 py-2 transition-colors duration-150 " +
                 (on ? "border-mint/70 bg-mint/[0.06] text-mint" : "border-hairline text-prompt hover:border-prompt/50 hover:text-offwhite")
@@ -212,7 +318,7 @@ export default function DemoTerminal({ probeHtml, doctorHtml, ansiHtml }: Props)
       </div>
 
       {/* terminal */}
-      <div className="term mt-4 overflow-hidden">
+      <div className="term mt-4 overflow-hidden [grid-area:term]">
         <div className="term__bar">
           <span className="term__dot" />
           <span className="term__dot" />
@@ -248,30 +354,29 @@ export default function DemoTerminal({ probeHtml, doctorHtml, ansiHtml }: Props)
         </div>
       </div>
 
-      {/* description + contextual sub-options */}
-      <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <p className="t-body max-w-[46ch] text-offwhite/75">{desc}</p>
-        {subChips.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {subChips.map((c) => (
-              <button
-                key={c.label}
-                type="button"
-                onMouseEnter={c.set}
-                onFocus={c.set}
-                onClick={c.set}
-                aria-pressed={c.on}
-                className={
-                  "t-mono rounded-md border px-3 py-1.5 transition-colors duration-150 " +
-                  (c.on ? "border-mint/70 text-mint" : "border-hairline text-prompt hover:border-prompt/50 hover:text-offwhite")
-                }
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      <p className="t-body mt-5 text-offwhite/75 [grid-area:desc]">{desc}</p>
+
+      {/* contextual sub-options: next to the commands, or last on a phone */}
+      {subChips.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 [grid-area:looks] md:mt-0 md:justify-end">
+          {subChips.map((c, i) => (
+            <button
+              key={c.label}
+              type="button"
+              onMouseEnter={() => setPeek(i)}
+              onMouseLeave={() => setPeek(undefined)}
+              onClick={c.set}
+              aria-pressed={c.on}
+              className={
+                "t-mono rounded-md border px-3 py-1.5 transition-colors duration-150 " +
+                (c.on ? "border-mint/70 text-mint" : "border-hairline text-prompt hover:border-prompt/50 hover:text-offwhite")
+              }
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

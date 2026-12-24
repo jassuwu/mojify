@@ -13,9 +13,9 @@ Platform URL export is covered by the cross-command checklist in `docs/qa/platfo
 - Still image: `.png`, `.jpg`, `.jpeg`
 - Single-frame text: `.txt`, `.ansi`
 
-Local still-image sources are supported for `.png`, `.jpg`, and `.jpeg` inputs. They are accepted by `mojify probe` and `mojify export`, but not by `mojify play`. Still sources have no timeline, so they export only to single-frame outputs: `.png`, `.jpg`, `.jpeg`, `.txt`, and `.ansi`.
+Local still-image sources are supported for `.png`, `.jpg`, and `.jpeg` inputs. Still sources have no timeline, so they export only to single-frame outputs: `.png`, `.jpg`, `.jpeg`, `.txt`, and `.ansi`.
 
-Direct HTTP image URLs, animated image sources, and WebP source images remain deferred.
+`.gif`, `.apng` and animated `.webp` sources export like films without sound. Direct HTTP image URLs remain deferred.
 
 `.webp` is intentionally deferred. WebP is ambiguous in Mojify's extension-routed export contract because the same extension can represent a still image or an animated visual, and WebP encoding is not guaranteed by the current FFmpeg runtime dependency. Users who need WebP should export PNG, GIF, APNG, or MP4 and convert externally for now.
 
@@ -26,6 +26,8 @@ For timeline sources, `--at <timestamp>` is valid for every supported export for
 Still-image sources reject both `--at` and `--duration` because there is no source timeline to seek or trim.
 
 Text exports are single rendered Mojify character frames. `.txt` writes plain text, and `.ansi` writes a colored ANSI frame. For media and image outputs, `--width` means output pixels. For text outputs, `--width` means character columns.
+
+Without `--width` and `--fps`, videos and pictures are as wide as the film at the film's rate, but at most 1280 pixels and at least 960 (120 characters). `.gif` is 960 wide, at 10 to 15 frames a second (every second frame of a film at 24). What is made larger than the film stops at 1920 high, and a `.gif` at 864. Text is as wide as the terminal, or 80 columns.
 
 ## Canonical Smoke
 
@@ -89,16 +91,16 @@ Use export stats to compare the current branch against the previous `main` basel
 ```bash
 bun run qa:clips
 bun run build
-time ./bin/mojify export --overwrite --stats --width 320 --duration 2s dist/qa/low-motion-bars.mp4 dist/qa/export/low-motion-bars-export.mp4
+time ./bin/mojify export --overwrite --stats=all --width 320 --duration 2s dist/qa/low-motion-bars.mp4 dist/qa/export/low-motion-bars-export.mp4
 ```
 
 Record ignored local notes under `dist/qa/export-throughput-after.md` when comparing a branch. Include:
 
 - source file
 - output width
-- worker count from `export stats`
+- worker count from `--stats`
 - elapsed wall-clock time from `time`
-- `export stats` summary
+- the `--stats=all` summary
 - whether exported media/image/text QA still passes
 
 ## Manual Synthetic Smoke
@@ -121,10 +123,10 @@ ffprobe -hide_banner -v error \
 Expected progress output:
 
 - Interactive stderr updates one progress line while rendering frames.
-- Known-total time-based exports show rendered export-frame progress such as `exporting video: 120/240 frames 50%` or equivalent family-aware wording.
-- Progress reaches `100%` only after visual frames have been rendered and written to the encoder.
-- After `100%`, status switches to format finalization.
-- Export ends with `export complete: <output>`.
+- Known-total time-based exports show how far they are: `out.mp4, 320x180: 50%`.
+- When all frames are drawn and the encoder still has work: `out.mp4, 320x180: all 240 frames drawn, now the file`.
+- Export ends with one line that says what was made: `out.mp4, 320x180, 8 s, 1.2 MB`.
+- A failed or interrupted export leaves no half file behind.
 - No ETA or time-remaining text is printed.
 
 ## Optional Real Sample Audio QA
@@ -188,15 +190,15 @@ The audio QA passes when each exported video file contains an audio stream. If t
 - `--duration` is rejected for still image outputs in automated QA and for all still image/text outputs by parser tests.
 - Still-source export rejects `--at` and `--duration`.
 - Still-source export rejects time-based outputs such as `.mp4`.
-- Local `.png`, `.jpg`, and `.jpeg` still-image sources are accepted by `probe` and `export`, not by `play`.
+- Local `.png`, `.jpg`, and `.jpeg` still-image sources are accepted by `probe`, `play` and `export`.
 - `.webp` remains unsupported in this stage.
-- Direct HTTP image URLs and animated image sources remain deferred.
+- `.gif` and `.apng` sources export to every format. Direct HTTP image URLs remain deferred.
 - Optional real-sample export writes `dist/qa/export/real-sample-export.mp4`, `.webm`, and `.mov`.
 - Optional real-sample export preserves source audio when the source has audio.
-- Known-total export progress reaches `100%` before format finalization.
+- Known-total export progress never claims to be done before it is.
 - Export progress does not print an ETA or time remaining.
 - Non-TTY export logs remain sparse and readable.
-- Export stats print when `--stats` is passed.
+- `--stats` prints one line, `--stats=all` everything.
 - Export stats do not print by default.
 - Parallel export preserves ordered video frames and source audio behavior.
 - Throughput comparisons use the same source file, width, machine, and terminal conditions.

@@ -1,13 +1,14 @@
 package doctor
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jass/mojify/packages/core/internal/install"
 )
 
 type fakeResponse struct {
@@ -46,10 +47,10 @@ func TestRunReportsVersionsAndOptionalWarnings(t *testing.T) {
 	}
 	assertResult(t, report, "ffmpeg", StatusOK, "8.0.1", "")
 	assertResult(t, report, "ffprobe", StatusOK, "8.0.1", "")
-	assertResult(t, report, "ffplay", StatusWarn, "", "missing; install ffplay and try again")
+	assertResult(t, report, "ffplay", StatusWarn, "", "no sound without it: "+install.How("ffplay"))
 	assertResult(t, report, "yt-dlp", StatusOK, "2026.05.22", "")
 
-	wantSummary := "Mojify can play and export local media. Live audio needs ffplay."
+	wantSummary := "films play, without sound."
 	if got := report.Summary(); got != wantSummary {
 		t.Fatalf("Summary() = %q, want %q", got, wantSummary)
 	}
@@ -68,9 +69,9 @@ func TestRunFailsWhenRequiredToolIsMissing(t *testing.T) {
 	if report.OK() {
 		t.Fatalf("report.OK() = true, want false: %#v", report.Results)
 	}
-	assertResult(t, report, "ffprobe", StatusError, "", "missing; install ffprobe and try again")
+	assertResult(t, report, "ffprobe", StatusError, "", "nothing plays without it: "+install.How("ffprobe"))
 
-	wantSummary := "Mojify cannot play or export local media until required tools are installed."
+	wantSummary := "nothing plays until ffmpeg and ffprobe work."
 	if got := report.Summary(); got != wantSummary {
 		t.Fatalf("Summary() = %q, want %q", got, wantSummary)
 	}
@@ -90,8 +91,8 @@ func TestRunClassifiesFailuresBySeverity(t *testing.T) {
 	if report.OK() {
 		t.Fatalf("report.OK() = true, want false: %#v", report.Results)
 	}
-	assertResult(t, report, "ffmpeg", StatusError, "", "failed: broken ffmpeg")
-	assertResult(t, report, "ffplay", StatusWarn, "", "failed: audio unavailable")
+	assertResult(t, report, "ffmpeg", StatusError, "", "it says: broken ffmpeg")
+	assertResult(t, report, "ffplay", StatusWarn, "", "it says: audio unavailable")
 }
 
 func TestRunDoesNotTreatEveryExecErrorAsMissing(t *testing.T) {
@@ -108,7 +109,7 @@ func TestRunDoesNotTreatEveryExecErrorAsMissing(t *testing.T) {
 	if report.OK() {
 		t.Fatalf("report.OK() = true, want false: %#v", report.Results)
 	}
-	assertResult(t, report, "ffmpeg", StatusError, "", "failed: exec: \"ffmpeg\": cannot run executable found relative to current directory")
+	assertResult(t, report, "ffmpeg", StatusError, "", "exec: \"ffmpeg\": cannot run executable found relative to current directory")
 }
 
 func TestRunReportsTimeouts(t *testing.T) {
@@ -119,13 +120,13 @@ func TestRunReportsTimeouts(t *testing.T) {
 			"ffplay":  {stdout: "ffplay version 8.0.1 Copyright\n"},
 			"yt-dlp":  {stdout: "2026.05.22\n"},
 		}.Run,
-		Timeout: 5 * time.Millisecond,
+		Timeout: 1 * time.Second,
 	})
 
 	if report.OK() {
 		t.Fatalf("report.OK() = true, want false: %#v", report.Results)
 	}
-	assertResult(t, report, "ffmpeg", StatusError, "", "timed out while checking version")
+	assertResult(t, report, "ffmpeg", StatusError, "", "didn't answer in 1 seconds. try again, the first time can take long")
 }
 
 func TestRunStopsOnCancellationWithoutHealthFailure(t *testing.T) {
@@ -150,34 +151,38 @@ func TestRunStopsOnCancellationWithoutHealthFailure(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("runner calls = %d, want 1", calls)
 	}
-	wantSummary := "Mojify doctor was interrupted before all checks completed."
-	if got := report.Summary(); got != wantSummary {
-		t.Fatalf("Summary() = %q, want %q", got, wantSummary)
+	if got := report.Summary(); got != "" {
+		t.Fatalf("Summary() = %q for half a report", got)
 	}
 }
 
-func TestWriteReport(t *testing.T) {
-	report := Report{Results: []Result{
-		{Name: "ffmpeg", Status: StatusOK, Version: "8.0.1", Required: true},
-		{Name: "ffprobe", Status: StatusOK, Version: "8.0.1", Required: true},
-		{Name: "ffplay", Status: StatusWarn, Detail: "missing; install ffplay and try again"},
-		{Name: "yt-dlp", Status: StatusWarn, Detail: "missing; install yt-dlp and try again"},
-	}}
+func TestEveryResultIsSaidAsSoonAsItIsKnown(t *testing.T) {
+	var said []string
+	report := Run(context.Background(), Options{
+		Runner: func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+			said = append(said, "runs "+name)
+			return fakeRunner{"ffmpeg": {stdout: "ffmpeg version 9.1 Copyright\n"}, "ffprobe": {stdout: "ffprobe version 9.1\n"}, "ffplay": {stdout: "ffplay version 9.1\n"}}.Run(ctx, name, args...)
+		},
+		Begin: func(c Check) { said = append(said, "asks "+c.Name) },
+		Done:  func(r Result) { said = append(said, r.String()) },
+	})
+	want := []string{
+		"asks ffmpeg", "runs ffmpeg", "ok       ffmpeg   9.1",
+		"asks ffprobe", "runs ffprobe", "ok       ffprobe  9.1",
+		"asks ffplay", "runs ffplay", "ok       ffplay   9.1",
+		"asks yt-dlp", "runs yt-dlp", "missing  yt-dlp   no links without it: " + install.How("yt-dlp"),
+	}
+	if strings.Join(said, "\n") != strings.Join(want, "\n") {
+		t.Errorf("said\n%s\nwant\n%s", strings.Join(said, "\n"), strings.Join(want, "\n"))
+	}
+	if got := report.Summary(); got != "films play. links don't." {
+		t.Errorf("Summary() = %q", got)
+	}
+}
 
-	var out bytes.Buffer
-	Write(&out, report)
-	got := out.String()
-	for _, want := range []string{
-		"mojify doctor\n",
-		"ok    ffmpeg",
-		"ok    ffprobe",
-		"warn  ffplay",
-		"warn  yt-dlp",
-		"Mojify can play and export local media. Live audio needs ffplay; platform URL input needs yt-dlp.",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("report output missing %q in:\n%s", want, got)
-		}
+func TestDefaultTimeoutOutlastsAColdStartOfYTDLP(t *testing.T) {
+	if DefaultTimeout < 10*time.Second {
+		t.Errorf("DefaultTimeout = %s", DefaultTimeout)
 	}
 }
 

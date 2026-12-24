@@ -74,7 +74,7 @@ func TestPrintProbeInfoForStillSource(t *testing.T) {
 	var out bytes.Buffer
 	printProbeInfo(&out, probeOutput{
 		OriginalSource:  "poster.png",
-		SourceKind:      sourceKindStill,
+		Still:           true,
 		Width:           800,
 		Height:          600,
 		FPS:             30,
@@ -131,8 +131,8 @@ func TestRunProbeResolvesPlatformSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runProbeWithOptions returned error: %v", err)
 	}
-	if !strings.Contains(stderr.String(), "source media ready: Demo_Title [abc123].mp4") {
-		t.Fatalf("stderr missing source ready status: %q", stderr.String())
+	if !strings.Contains(stderr.String(), "downloading Demo Title\n") {
+		t.Fatalf("stderr doesn't say what is being downloaded: %q", stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "input: https://example.com/watch?v=demo\n") {
 		t.Fatalf("stdout missing original input: %q", stdout.String())
@@ -155,6 +155,7 @@ func TestRunProbePrintsStillSourceOutput(t *testing.T) {
 			return media.Info{
 				Width:  800,
 				Height: 600,
+				Still:  true,
 			}, nil
 		},
 	})

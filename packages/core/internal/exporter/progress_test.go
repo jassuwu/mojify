@@ -2,7 +2,6 @@ package exporter
 
 import (
 	"bytes"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,248 +100,109 @@ func TestEstimateExportFrameTotalDoesNotUseDefaultFPSForUnknownSourceFPS(t *test
 	}
 }
 
-func TestProgressReporterInteractiveKnownTotal(t *testing.T) {
+func TestProgressIsOneLineThatChanges(t *testing.T) {
 	var out bytes.Buffer
 	clock := &fakeClock{now: time.Unix(0, 0)}
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: true,
-		TotalFrames: 10,
-		Now:         clock.Now,
-	})
-
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	reporter.Frame(1)
+	reporter := newProgressReporter(&out, progressReporterOptions{Interactive: true, TotalFrames: 10, Label: "x.gif, 480x208", Now: clock.Now})
+	reporter.Start()
+	clock.Advance(200 * time.Millisecond)
 	reporter.Frame(5)
-	reporter.AllFramesWritten(10)
-	reporter.Finalizing()
-	reporter.Complete("out.mp4")
-
+	reporter.Finalizing(10)
+	reporter.Clear()
 	got := out.String()
-	for _, want := range []string{
-		"export: in.mp4 -> out.mp4\n",
-		"output: 320x184 @ 24.000 fps\n",
-		"\x1b[2K\rexporting video: 0/10 frames 0%",
-		"\x1b[2K\rexporting video: 10/10 frames 100%\n",
-		"finalizing output...\n",
-		"export complete: out.mp4\n",
-	} {
+	for _, want := range []string{"x.gif, 480x208: 0%", "\x1b[2K\rx.gif, 480x208: 50%", "all 10 frames"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("progress output missing %q in %q", want, got)
+			t.Errorf("%q is missing in %q", want, got)
 		}
 	}
-	if strings.Contains(strings.ToLower(got), "eta") || strings.Contains(strings.ToLower(got), "remaining") {
-		t.Fatalf("progress output contains ETA wording: %q", got)
+	if strings.Contains(got, "\n") || !strings.HasSuffix(got, clearProgressLine) {
+		t.Errorf("leaves something behind: %q", got)
 	}
 }
 
-func TestProgressReporterUnknownTotalDoesNotPrintPercent(t *testing.T) {
+func TestProgressWithoutATotalHasNoPercent(t *testing.T) {
 	var out bytes.Buffer
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: false,
-		TotalFrames: 0,
-		Now:         time.Now,
-	})
+	reporter := newProgressReporter(&out, progressReporterOptions{Label: "x.mp4"})
+	reporter.Start()
+	for _, n := range []int{17, 100, 101, 200} {
+		reporter.Frame(n)
+	}
+	if got := out.String(); got != "x.mp4: 100 frames\nx.mp4: 200 frames\n" {
+		t.Errorf("%q", got)
+	}
+}
 
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	reporter.Frame(17)
-	reporter.Frame(100)
-	reporter.Frame(101)
-	reporter.AllFramesWritten(117)
-	reporter.Finalizing()
-
-	got := out.String()
-	for _, want := range []string{
-		"exporting video: 0 frames\n",
-		"exporting video: 100 frames\n",
-		"exporting video: 117 frames\n",
+// A long export says how much longer it takes, a short one doesn't bother.
+func TestProgressSaysHowMuchIsLeft(t *testing.T) {
+	for _, c := range []struct {
+		took  time.Duration
+		done  int // of 1000
+		wants string
+	}{
+		{4 * time.Second, 1, "x.mp4: 0%"},
+		{time.Minute, 0, "x.mp4: 0%"},
+		{6 * time.Second, 1, "x.mp4: 0%, 1 h 40 min left"},
+		{6 * time.Second, 5, "x.mp4: 0%, 20 min left"},
+		{time.Minute, 500, "x.mp4: 50%, 60 s left"},
+		{time.Minute, 900, "x.mp4: 90%, 5 s left"},
+		{time.Minute, 950, "x.mp4: 95%"},
+		{time.Minute, 1010, "x.mp4: 99%"},
 	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("progress output missing %q in %q", want, got)
-		}
-	}
-	if strings.Contains(got, "%") {
-		t.Fatalf("unknown total printed percent: %q", got)
-	}
-	if strings.Contains(got, "\nexporting video: 17 frames\n") ||
-		strings.Contains(got, "\nexporting video: 101 frames\n") {
-		t.Fatalf("unknown-total non-TTY progress was not sparse: %q", got)
-	}
-}
-
-func TestProgressReporterUsesCustomLabels(t *testing.T) {
-	var out bytes.Buffer
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive:     false,
-		TotalFrames:     10,
-		Label:           "animated export",
-		FinalizingLabel: "finalizing gif...",
-		Now:             time.Now,
-	})
-
-	reporter.Start("in.mp4", "out.gif", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	reporter.Frame(5)
-	reporter.Finalizing()
-
-	got := out.String()
-	for _, want := range []string{
-		"exporting animated export: 0/10 frames 0%\n",
-		"exporting animated export: 5/10 frames 50%\n",
-		"finalizing gif...\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("progress output missing %q in %q", want, got)
-		}
-	}
-	if strings.Contains(got, "exporting video:") || strings.Contains(got, "finalizing mp4...") {
-		t.Fatalf("progress output used default labels despite custom labels: %q", got)
-	}
-}
-
-func TestProgressReporterNonTTYPrintsSparseMilestones(t *testing.T) {
-	var out bytes.Buffer
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: false,
-		TotalFrames: 100,
-		Now:         time.Now,
-	})
-
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	reporter.Frame(1)
-	reporter.Frame(2)
-	reporter.Frame(10)
-	reporter.Frame(11)
-	reporter.Frame(20)
-	reporter.AllFramesWritten(100)
-
-	got := out.String()
-	if strings.Count(got, "exporting video:") != 4 {
-		t.Fatalf("progress output = %q, want start plus 10%%, 20%%, and 100%% milestones", got)
-	}
-	for _, want := range []string{
-		"exporting video: 0/100 frames 0%\n",
-		"exporting video: 10/100 frames 10%\n",
-		"exporting video: 20/100 frames 20%\n",
-		"exporting video: 100/100 frames 100%\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("progress output missing %q in %q", want, got)
-		}
-	}
-}
-
-func TestProgressReporterInteractiveThrottlesFrameUpdates(t *testing.T) {
-	var out bytes.Buffer
-	clock := &fakeClock{now: time.Unix(0, 0)}
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: true,
-		TotalFrames: 100,
-		Now:         clock.Now,
-	})
-
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	reporter.Frame(1)
-	reporter.Frame(2)
-
-	clock.now = clock.now.Add(100 * time.Millisecond)
-	reporter.Frame(3)
-
-	got := out.String()
-	if strings.Contains(got, "1/100") || strings.Contains(got, "2/100") {
-		t.Fatalf("throttled frame update was printed: %q", got)
-	}
-	if !strings.Contains(got, "3/100 frames 3%") {
-		t.Fatalf("progress output missing throttled update after interval: %q", got)
-	}
-}
-
-func TestProgressReporterClampsPercentUntilAllFramesWritten(t *testing.T) {
-	var out bytes.Buffer
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: false,
-		TotalFrames: 10,
-		Now:         time.Now,
-	})
-
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	reporter.Frame(10)
-
-	got := out.String()
-	if strings.Contains(got, "100%") {
-		t.Fatalf("frame update printed 100%% before EOF: %q", got)
-	}
-
-	reporter.AllFramesWritten(10)
-	got = out.String()
-	if !strings.Contains(got, "10/10 frames 100%") {
-		t.Fatalf("all-frames-written did not print 100%%: %q", got)
-	}
-}
-
-func TestProgressReporterCompleteWithEstimateMismatchDoesNotPrintPercent(t *testing.T) {
-	for _, renderedFrames := range []int{0, 8, 12} {
 		var out bytes.Buffer
-		reporter := newProgressReporter(&out, progressReporterOptions{
-			Interactive: false,
-			TotalFrames: 10,
-			Now:         time.Now,
-		})
-
-		reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-		reporter.AllFramesWritten(renderedFrames)
-
-		got := out.String()
-		want := "exporting video: " + strconv.Itoa(renderedFrames) + " frames complete\n"
-		if !strings.Contains(got, want) {
-			t.Fatalf("progress output missing %q in %q", want, got)
-		}
-		if strings.Contains(got, "100%") {
-			t.Fatalf("mismatched estimate printed 100%%: %q", got)
+		clock := &fakeClock{now: time.Unix(0, 0)}
+		reporter := newProgressReporter(&out, progressReporterOptions{Interactive: true, TotalFrames: 1000, Label: "x.mp4", Now: clock.Now})
+		clock.Advance(c.took)
+		reporter.Frame(c.done)
+		if got := strings.TrimPrefix(out.String(), clearProgressLine); got != c.wants {
+			t.Errorf("%d of 1000 after %v: %q, want %q", c.done, c.took, got, c.wants)
 		}
 	}
 }
 
-func TestProgressReporterErrorLineCleansInteractiveStatus(t *testing.T) {
+// A log gets a line for every tenth, and no control characters.
+func TestProgressInALog(t *testing.T) {
 	var out bytes.Buffer
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: true,
-		TotalFrames: 10,
-		Now:         time.Now,
-	})
+	reporter := newProgressReporter(&out, progressReporterOptions{TotalFrames: 100, Label: "x.mp4"})
+	reporter.Start()
+	for i := 1; i <= 25; i++ {
+		reporter.Frame(i)
+	}
+	reporter.Finalizing(100)
+	reporter.Clear()
+	if got := out.String(); got != "x.mp4: 10%\nx.mp4: 20%\n" {
+		t.Errorf("%q", got)
+	}
+}
 
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
+func TestProgressTakesItsTime(t *testing.T) {
+	var out bytes.Buffer
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	reporter := newProgressReporter(&out, progressReporterOptions{Interactive: true, TotalFrames: 100, Now: clock.Now})
+	reporter.Start()
 	reporter.Frame(1)
-	reporter.ErrorLine()
-
+	clock.Advance(50 * time.Millisecond)
+	reporter.Frame(2)
+	clock.Advance(50 * time.Millisecond)
+	reporter.Frame(3)
 	got := out.String()
-	if !strings.HasSuffix(got, "\n") {
-		t.Fatalf("error cleanup did not leave a clean line: %q", got)
+	if strings.Contains(got, " 1%") || strings.Contains(got, " 2%") || !strings.Contains(got, " 3%") {
+		t.Errorf("%q", got)
 	}
 }
 
-func TestProgressReporterLineSafeWriterCleansStatusBeforeChildOutput(t *testing.T) {
+// The total is an estimate, and the encoder isn't done when the last frame is.
+func TestProgressNeverSaysAHundred(t *testing.T) {
 	var out bytes.Buffer
-	reporter := newProgressReporter(&out, progressReporterOptions{
-		Interactive: true,
-		TotalFrames: 10,
-		Now:         time.Now,
-	})
-
-	reporter.Start("in.mp4", "out.mp4", Layout{OutputWidth: 320, OutputHeight: 184, FPS: 24})
-	writer := reporter.lineSafeWriter(&out)
-	if _, err := writer.Write([]byte("ffmpeg error\n")); err != nil {
-		t.Fatalf("lineSafeWriter.Write returned error: %v", err)
+	reporter := newProgressReporter(&out, progressReporterOptions{TotalFrames: 10})
+	for i := 1; i <= 13; i++ {
+		reporter.Frame(i)
 	}
-
-	got := out.String()
-	if !strings.Contains(got, "0/10 frames 0%\nffmpeg error\n") {
-		t.Fatalf("child output did not start on a clean line: %q", got)
+	if got := out.String(); strings.Contains(got, "100%") || !strings.Contains(got, "90%") {
+		t.Errorf("%q", got)
 	}
 }
 
-type fakeClock struct {
-	now time.Time
-}
+type fakeClock struct{ now time.Time }
 
-func (c *fakeClock) Now() time.Time {
-	return c.now
-}
+func (c *fakeClock) Now() time.Time          { return c.now }
+func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }

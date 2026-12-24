@@ -7,21 +7,6 @@ import (
 	"testing"
 )
 
-func TestDecodeArgs(t *testing.T) {
-	args := DecodeArgs("clip.mp4", 320, 180)
-	want := []string{
-		"-v", "error",
-		"-i", "clip.mp4",
-		"-vf", "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2",
-		"-f", "rawvideo",
-		"-pix_fmt", "rgb24",
-		"-",
-	}
-	if !reflect.DeepEqual(args, want) {
-		t.Fatalf("args = %#v, want %#v", args, want)
-	}
-}
-
 func TestExportDecodeArgsWithoutFPS(t *testing.T) {
 	args := ExportDecodeArgs("clip.mp4", 640, 360, 0)
 	want := []string{

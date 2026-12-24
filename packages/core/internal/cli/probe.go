@@ -12,7 +12,7 @@ import (
 type probeOutput struct {
 	OriginalSource      string
 	ResolvedDisplayName string
-	SourceKind          sourceKind
+	Still               bool
 	Width               int
 	Height              int
 	FPS                 float64
@@ -48,7 +48,7 @@ func runProbeWithOptions(ctx context.Context, source string, stdout io.Writer, s
 	}
 	info, err := probe(ctx, resolved.Path)
 	if err != nil {
-		return fmt.Errorf("probe input: %w", err)
+		return explainSource(resolved.Path, err)
 	}
 
 	grid := render.FitGrid(
@@ -58,7 +58,7 @@ func runProbeWithOptions(ctx context.Context, source string, stdout io.Writer, s
 	printProbeInfo(stdout, probeOutput{
 		OriginalSource:      resolved.Original,
 		ResolvedDisplayName: resolvedDisplayName(resolved),
-		SourceKind:          resolved.Kind,
+		Still:               info.Still,
 		Width:               info.Width,
 		Height:              info.Height,
 		FPS:                 info.FPS,
@@ -86,7 +86,7 @@ func printProbeInfo(w io.Writer, output probeOutput) {
 	if output.ResolvedDisplayName != "" {
 		fmt.Fprintf(w, "resolved-source: %s\n", output.ResolvedDisplayName)
 	}
-	if output.SourceKind == sourceKindStill {
+	if output.Still {
 		fmt.Fprintf(w, "image: %dx%d\n", output.Width, output.Height)
 	} else {
 		fmt.Fprintf(w, "video: %dx%d\n", output.Width, output.Height)

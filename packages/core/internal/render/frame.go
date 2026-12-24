@@ -6,10 +6,29 @@ type RGBFrame struct {
 	Data   []byte
 }
 
+// Cell is one character cell of the terminal.
 type Cell struct {
 	Ch       rune
 	HasColor bool
 	R, G, B  uint8
+
+	// HasBG paints the cell behind the character. Without it the terminal's own background shows.
+	HasBG      bool
+	BR, BG, BB uint8
+
+	// Indexed asks for the colours by their number in the terminal's palette, FI in front and BI
+	// behind, instead of by value. R, G, B and BR, BG, BB then say what those numbers are expected to
+	// look like, for exports and the lab. HasColor and HasBG still say whether there is a colour at all.
+	Indexed bool
+	FI, BI  uint8
+
+	// Bold asks for the heavy weight of the font.
+	Bold bool
+
+	// Wide marks a character two columns wide, such as an emoji. The cell to its right must have
+	// Cont set: it is covered, holds nothing and is never written.
+	Wide bool
+	Cont bool
 }
 
 type CharacterFrame struct {

@@ -56,8 +56,8 @@ func TestRecipeByNameRejectsUnknownPreset(t *testing.T) {
 	if err == nil {
 		t.Fatal("RecipeByName returned nil error for unknown preset")
 	}
-	if !strings.Contains(err.Error(), `unsupported recipe "banana"`) {
-		t.Fatalf("error = %v, want unsupported recipe name", err)
+	if !strings.Contains(err.Error(), `there is no recipe "banana"`) {
+		t.Fatalf("error = %v, want the name in it", err)
 	}
 	if !strings.Contains(err.Error(), "default, mono, ascii, blocks") {
 		t.Fatalf("error = %v, want supported recipe list", err)

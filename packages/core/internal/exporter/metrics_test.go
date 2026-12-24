@@ -65,3 +65,17 @@ type fakeExportClock time.Time
 func (c fakeExportClock) Now() time.Time {
 	return time.Time(c)
 }
+
+func TestExportStatsLine(t *testing.T) {
+	now := time.Unix(10, 0)
+	metrics := newExportMetrics(8, exportClockFunc(func() time.Time { return now }))
+	metrics.Start()
+	for i := 0; i < 72; i++ {
+		metrics.RecordWrite(time.Millisecond)
+	}
+	now = now.Add(2100 * time.Millisecond)
+	metrics.Finish()
+	if got, want := metrics.Line(), "72 frames in 2.1 s, 34 a second, 8 workers"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}

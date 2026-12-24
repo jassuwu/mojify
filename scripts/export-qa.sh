@@ -97,7 +97,7 @@ expect_export_failure() {
 		printf 'Expected export command to fail for %s.\n' "${label}" >&2
 		exit 1
 	fi
-	if ! LC_ALL=C grep -Fq "${expected_error}" "${export_dir}/${label}.err"; then
+	if ! LC_ALL=C grep -Fq -e "${expected_error}" "${export_dir}/${label}.err"; then
 		printf 'Expected export failure for %s to include %q.\n' "${label}" "${expected_error}" >&2
 		printf 'Actual stderr:\n' >&2
 		cat "${export_dir}/${label}.err" >&2
@@ -207,23 +207,23 @@ check_video_width "${recipe_video}" "320"
 printf '\nChecking export validation failures...\n'
 expect_export_failure \
   "unsupported-webp" \
-  'unsupported export output extension ".webp"' \
+  "mojify can't make a .webp" \
   ./bin/mojify export --overwrite --width 320 "${synthetic_source}" "${export_dir}/unsupported-frame.webp"
 expect_export_failure \
   "duration-single-frame" \
-  "export --duration is valid only for video and animated outputs" \
+  "a single picture has no --duration" \
   ./bin/mojify export --overwrite --width 320 --duration 1s "${synthetic_source}" "${export_dir}/duration-frame.png"
 expect_export_failure \
   "still-source-at" \
-  "export --at is not valid for still image sources" \
+  "--at is for films. this is a photo" \
   ./bin/mojify export --overwrite --width 320 --at 0s "${still_source}" "${export_dir}/still-source-at.png"
 expect_export_failure \
   "still-source-duration" \
-  "export --duration is not valid for still image sources" \
+  "doesn't move, so it can't become a .mp4" \
   ./bin/mojify export --overwrite --width 320 --duration 1s "${still_source}" "${export_dir}/still-source-duration.mp4"
 expect_export_failure \
   "still-source-mp4" \
-  "still image sources can only export single-frame outputs" \
+  "doesn't move, so it can't become a .mp4" \
   ./bin/mojify export --overwrite --width 320 "${still_source}" "${export_dir}/still-source-output.mp4"
 
 real_source=""

@@ -42,67 +42,55 @@ Windows support is WSL-only for now.
 
 ## Usage
 
-Play a local video:
+Play something:
 
 ```bash
-mojify play ./demo.mp4
+mojify film.mp4
+mojify "https://www.youtube.com/watch?v=<id>"
+mojify cat.gif
+mojify photo.jpg
 ```
 
-Play a yt-dlp-compatible URL:
+GIFs go round until you press `q`, photos stay. Zoom, move and change the look on all of them.
 
 ```bash
-mojify play "https://www.youtube.com/watch?v=<id>"
+mojify film.mp4 --recipe blocks    # another look
+mojify film.mp4 --at 1:23          # from there
+mojify film.mp4 --loop
+for f in *.mp4; do mojify "$f"; done
 ```
 
-Export Mojify output as video, animation, still image, or text:
+Make a file of it. The ending says what:
 
 ```bash
-mojify export --overwrite --width 320 ./demo.mp4 ./dist/demo-mojify.mp4
-mojify export --overwrite --width 320 --at 10s --duration 3s ./demo.mp4 ./dist/demo-mojify.gif
-mojify export --overwrite --width 320 --at 10s ./demo.mp4 ./dist/demo-frame.png
-mojify export --overwrite --width 80 --at 10s ./demo.mp4 ./dist/demo-frame.ansi
+mojify export film.mp4 film-as-text.mp4
+mojify export film.mp4 bit.gif --at 1:23 --duration 3
+mojify export film.mp4 frame.png --at 1:23
+mojify export photo.jpg photo.ansi
 ```
 
-Export a local still image as Mojify image or text output:
+A GIF is about 120 characters wide with about 12 frames a second, small enough to send. `--width` and `--fps` make it larger. Text is as wide as your terminal. `mojify --help` has the rest.
 
-```bash
-mojify export --overwrite --width 320 ./poster.png ./dist/poster-mojify.png
-mojify export --overwrite --width 80 ./poster.png ./dist/poster-mojify.ansi
-```
+**For a sharper picture, make your terminal's text smaller**: `⌘−` on a Mac, `ctrl−` elsewhere, also while it plays.
 
-Choose a built-in recipe preset:
+### Keys while it plays
 
-```bash
-mojify export --overwrite --recipe blocks --width 320 ./poster.png ./dist/poster-blocks.png
-```
+| Key | |
+| --- | --- |
+| space | pause |
+| ← → | 5 seconds back or on |
+| ↓ ↑ | 30 seconds back or on |
+| + - 0 | zoom in, out, and back to all of it |
+| h j k l | move around when zoomed in |
+| r R | next look, previous look |
+| ? | show the keys |
+| q | quit |
 
-Inspect what Mojify will derive from a source:
+Resize the window whenever you like. The picture follows.
 
-```bash
-mojify probe ./demo.mp4
-```
+## Recipes
 
-## What It Does
-
-Mojify accepts local video files, local still images, and yt-dlp-compatible platform URLs as source media. It turns those sources into colored character frames that can be played live or exported through a curated set of media, image, and text formats.
-
-Current capabilities:
-
-- Local video playback
-- Local PNG and JPEG still-image input for `probe` and single-frame `export`
-- yt-dlp-compatible URL input
-- Live terminal audio playback
-- Curated export formats: MP4, WebM, MOV, GIF, APNG, PNG, JPEG, plain text, and ANSI text
-- Source audio preservation for supported video exports when audio is available
-- Truecolor ANSI output
-- Edge-aware character rendering
-- Built-in recipe presets: `default`, `mono`, `ascii`, and `blocks`
-- Runtime dependency check with `mojify doctor`
-- `play`, `probe`, `export`, and `doctor` commands
-
-## Why Mojify
-
-Most media-to-ASCII experiments stop at the renderer. Mojify is an attempt to make that idea complete: playable, exportable, installable, and extensible, while leaning on FFmpeg and yt-dlp for the media plumbing they already do well.
+Mojify has four built-in recipe presets: `default`, `mono`, `ascii`, and `blocks`. Pick one with `--recipe`, or press `r` while it plays. See [Recipes](docs/recipes.md).
 
 ## Renderer
 
@@ -113,17 +101,13 @@ The default renderer is built around a practical media-to-text recipe:
 - edge detection can override density characters with directional glyphs
 - frame timing favors smooth playback over showing every decoded frame
 
-Future renderer recipes may swap the character set, color strategy, or conversion rules entirely. Emoji output and custom character recipes are intentionally left as future product surface, not current README promises.
-
-See [Recipes](docs/recipes.md) for built-in preset behavior and the future custom recipe direction.
-
 ## Requirements
 
 Mojify shells out to battle-tested media tools instead of reimplementing their jobs:
 
 - `ffmpeg` and `ffprobe` for media decoding, probing, and media/image export
 - `ffplay` for live playback audio
-- `yt-dlp` for platform URL inputs
+- `yt-dlp` for links
 
 Homebrew installs declare `ffmpeg` and `yt-dlp`. Tarball installs require the runtime tools to be installed separately. Run `mojify doctor` to check the tools visible to the installed binary.
 
@@ -133,8 +117,6 @@ Planned or likely follow-up work:
 
 - custom renderer recipes
 - native Windows support beyond WSL
-- a desktop app?
-- a landing site?
 
 WebP export remains deferred: `.webp` can mean either still or animated output, and WebP encoding is not guaranteed by Mojify's current FFmpeg dependency. Export PNG, GIF, APNG, or MP4 and convert externally when WebP is needed.
 
@@ -165,7 +147,7 @@ Playback QA:
 ```bash
 bun run qa:clips
 bun run build
-./bin/mojify play --stats dist/qa/low-motion-bars.mp4
+./bin/mojify --stats dist/qa/low-motion-bars.mp4
 ```
 
 Export QA:

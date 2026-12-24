@@ -44,13 +44,18 @@ func ResolveOutputFormat(outputPath string) (OutputFormat, error) {
 			return format, nil
 		}
 	}
-	return OutputFormat{}, fmt.Errorf("unsupported export output extension %q; supported extensions: %s", ext, SupportedOutputExtensionsText())
+	can := strings.Join(OutputExtensions(), ", ")
+	if ext == "" {
+		return OutputFormat{}, fmt.Errorf("%s needs an ending that says what to make: %s", outputPath, can)
+	}
+	return OutputFormat{}, fmt.Errorf("mojify can't make a %s. it can make %s", ext, can)
 }
 
-func SupportedOutputExtensionsText() string {
+// OutputExtensions are the endings a file made by Export can have.
+func OutputExtensions() []string {
 	extensions := make([]string, 0, len(supportedOutputFormats))
 	for _, format := range supportedOutputFormats {
 		extensions = append(extensions, format.Extension)
 	}
-	return strings.Join(extensions, ", ")
+	return extensions
 }

@@ -152,6 +152,6 @@ Tarball users must install:
 - `ffmpeg`
 - `ffprobe`
 - `ffplay`
-- `yt-dlp` for platform URL inputs
+- `yt-dlp` for links
 
 Mojify does not bundle these tools and does not download them at runtime.

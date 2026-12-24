@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/jass/mojify/packages/core/internal/install"
 )
 
-const DefaultTimeout = 2 * time.Second
+// DefaultTimeout is long because yt-dlp takes seconds to say its version, and the first time after it was
+// installed many more.
+const DefaultTimeout = 15 * time.Second
 
 type Status string
 
@@ -30,6 +33,7 @@ type Check struct {
 type Result struct {
 	Name     string
 	Status   Status
+	Problem  string // missing, broken or slow, in one word
 	Version  string
 	Detail   string
 	Required bool
@@ -46,6 +50,8 @@ type Options struct {
 	Runner  Runner
 	Timeout time.Duration
 	Checks  []Check
+	Begin   func(Check)  // called before each check
+	Done    func(Result) // and after it
 }
 
 func DefaultChecks() []Check {
@@ -76,11 +82,17 @@ func Run(ctx context.Context, options Options) Report {
 		if ctx.Err() != nil {
 			return Report{Results: results, Interrupted: true}
 		}
+		if options.Begin != nil {
+			options.Begin(check)
+		}
 		result, interrupted := runCheck(ctx, check, runner, timeout)
 		if interrupted {
 			return Report{Results: results, Interrupted: true}
 		}
 		results = append(results, result)
+		if options.Done != nil {
+			options.Done(result)
+		}
 	}
 	return Report{Results: results}
 }
@@ -97,43 +109,31 @@ func (report Report) OK() bool {
 	return true
 }
 
+// Summary says what all of it means for whoever wants to see a film. An interrupted report means nothing.
 func (report Report) Summary() string {
-	if report.Interrupted {
-		return "Mojify doctor was interrupted before all checks completed."
-	}
-	if !report.OK() {
-		return "Mojify cannot play or export local media until required tools are installed."
-	}
-
-	ffplayWarn := hasNonOK(report, "ffplay")
-	ytdlpWarn := hasNonOK(report, "yt-dlp")
+	silent, unlinked := hasNonOK(report, "ffplay"), hasNonOK(report, "yt-dlp")
 	switch {
-	case ffplayWarn && ytdlpWarn:
-		return "Mojify can play and export local media. Live audio needs ffplay; platform URL input needs yt-dlp."
-	case ffplayWarn:
-		return "Mojify can play and export local media. Live audio needs ffplay."
-	case ytdlpWarn:
-		return "Mojify can play and export local media. Platform URL input needs yt-dlp."
-	default:
-		return "Mojify can play and export local media, play live audio, and resolve platform URLs."
+	case report.Interrupted:
+		return ""
+	case !report.OK():
+		return "nothing plays until ffmpeg and ffprobe work."
+	case silent && unlinked:
+		return "films play, without sound. links don't."
+	case silent:
+		return "films play, without sound."
+	case unlinked:
+		return "films play. links don't."
 	}
+	return "everything works."
 }
 
-func Write(w io.Writer, report Report) {
-	if w == nil {
-		return
+// String is the line for one program: how it is, its name, and its version or what to do.
+func (r Result) String() string {
+	word, rest := string(r.Status), r.Version
+	if r.Status != StatusOK {
+		word, rest = r.Problem, r.Detail
 	}
-	fmt.Fprintln(w, "mojify doctor")
-	fmt.Fprintln(w)
-	for _, result := range report.Results {
-		value := result.Version
-		if value == "" {
-			value = result.Detail
-		}
-		fmt.Fprintf(w, "%-5s %-8s %s\n", result.Status, result.Name, value)
-	}
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, report.Summary())
+	return fmt.Sprintf("%-8s %-8s %s", word, r.Name, rest)
 }
 
 func runCheck(ctx context.Context, check Check, runner Runner, timeout time.Duration) (Result, bool) {
@@ -145,7 +145,12 @@ func runCheck(ctx context.Context, check Check, runner Runner, timeout time.Dura
 		if isInterrupted(checkCtx, err) {
 			return Result{}, true
 		}
-		return failedResult(check, detailForFailure(checkCtx, check.Name, stderr, err)), false
+		result := Result{Name: check.Name, Status: StatusWarn, Required: check.Required}
+		if check.Required {
+			result.Status = StatusError
+		}
+		result.Problem, result.Detail = explain(checkCtx, check.Name, timeout, stderr, err)
+		return result, false
 	}
 
 	output := string(stdout)
@@ -159,25 +164,24 @@ func runCheck(ctx context.Context, check Check, runner Runner, timeout time.Dura
 	return Result{Name: check.Name, Status: StatusOK, Version: version, Required: check.Required}, false
 }
 
-func failedResult(check Check, detail string) Result {
-	status := StatusWarn
-	if check.Required {
-		status = StatusError
-	}
-	return Result{Name: check.Name, Status: status, Detail: detail, Required: check.Required}
-}
+// without is what a missing program costs.
+var without = map[string]string{"ffplay": "no sound", "yt-dlp": "no links"}
 
-func detailForFailure(ctx context.Context, name string, stderr []byte, err error) string {
+func explain(ctx context.Context, name string, timeout time.Duration, stderr []byte, err error) (problem, detail string) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-		return "timed out while checking version"
+		return "slow", fmt.Sprintf("didn't answer in %.0f seconds. try again, the first time can take long", timeout.Seconds())
 	}
 	if isMissingExecutable(err) {
-		return fmt.Sprintf("missing; install %s and try again", name)
+		lost := without[name]
+		if lost == "" {
+			lost = "nothing plays"
+		}
+		return "missing", lost + " without it: " + install.How(name)
 	}
 	if line := firstLine(string(stderr)); line != "" {
-		return fmt.Sprintf("failed: %s", line)
+		return "broken", "it says: " + line
 	}
-	return fmt.Sprintf("failed: %v", err)
+	return "broken", err.Error()
 }
 
 func isInterrupted(ctx context.Context, err error) bool {

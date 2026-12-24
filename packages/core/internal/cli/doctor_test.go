@@ -33,12 +33,11 @@ func TestRunDoctorSucceedsWithOptionalWarnings(t *testing.T) {
 	}
 	got := stdout.String()
 	for _, want := range []string{
-		"mojify doctor",
-		"ok    ffmpeg",
-		"ok    ffprobe",
-		"warn  ffplay",
-		"warn  yt-dlp",
-		"Mojify can play and export local media.",
+		"ok       ffmpeg",
+		"ok       ffprobe",
+		"missing  ffplay",
+		"missing  yt-dlp",
+		"films play, without sound. links don't.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("doctor output missing %q in:\n%s", want, got)
@@ -55,17 +54,14 @@ func TestRunDoctorFailsForRequiredErrors(t *testing.T) {
 		Timeout: time.Second,
 	})
 
-	if err == nil {
-		t.Fatal("runDoctorWithOptions returned nil error for missing required tools")
-	}
-	if !strings.Contains(err.Error(), "required runtime tools are missing or unhealthy") {
-		t.Fatalf("error = %q, want required runtime wording", err.Error())
+	if !errors.Is(err, ErrSaid) { // the report is on the screen, there is nothing to add
+		t.Fatalf("error = %v", err)
 	}
 	got := stdout.String()
 	for _, want := range []string{
-		"error ffmpeg",
-		"error ffprobe",
-		"Mojify cannot play or export local media until required tools are installed.",
+		"missing  ffmpeg",
+		"missing  ffprobe",
+		"nothing plays until ffmpeg and ffprobe work.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("doctor output missing %q in:\n%s", want, got)
@@ -88,8 +84,7 @@ func TestRunDoctorReturnsCanceledForInterruptedReport(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("runDoctorWithOptions error = %v, want context.Canceled", err)
 	}
-	got := stdout.String()
-	if !strings.Contains(got, "Mojify doctor was interrupted before all checks completed.") {
-		t.Fatalf("doctor output missing interrupted summary in:\n%s", got)
+	if got := stdout.String(); got != "" {
+		t.Fatalf("an interrupted doctor still has something to say:\n%s", got)
 	}
 }

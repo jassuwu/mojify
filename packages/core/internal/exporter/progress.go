@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -19,34 +20,6 @@ type InputProgressInfo struct {
 	SourceFPS       float64
 	FrameCount      int
 	DurationSeconds float64
-}
-
-type progressReporterOptions struct {
-	Interactive     bool
-	TotalFrames     int
-	Label           string
-	FinalizingLabel string
-	Now             func() time.Time
-}
-
-type progressReporter struct {
-	mu              sync.Mutex
-	out             io.Writer
-	interactive     bool
-	totalFrames     int
-	label           string
-	finalizingLabel string
-	now             func() time.Time
-	lastUpdate      time.Time
-	nextLogPercent  int
-	nextLogFrame    int
-	statusLineOpen  bool
-	lastStatusValue string
-}
-
-type progressLineSafeWriter struct {
-	progress *progressReporter
-	out      io.Writer
 }
 
 func estimateExportFrameTotal(info InputProgressInfo, layout Layout, options Options) int {
@@ -65,187 +38,135 @@ func estimateExportFrameTotal(info InputProgressInfo, layout Layout, options Opt
 	return 0
 }
 
+type progressReporterOptions struct {
+	Interactive bool
+	TotalFrames int
+	Label       string // what is being made
+	Now         func() time.Time
+}
+
+// progressReporter says how far an export is: in one line that keeps changing for somebody who watches,
+// in a line for every tenth of it for a log.
+type progressReporter struct {
+	mu             sync.Mutex
+	out            io.Writer
+	interactive    bool
+	totalFrames    int
+	label          string
+	now            func() time.Time
+	began          time.Time
+	lastUpdate     time.Time
+	nextLogPercent int
+	nextLogFrame   int
+	open           bool // the line is on the screen
+}
+
 func newProgressReporter(out io.Writer, options progressReporterOptions) *progressReporter {
 	now := options.Now
 	if now == nil {
 		now = time.Now
 	}
-	label := options.Label
-	if label == "" {
-		label = "video"
-	}
-	finalizingLabel := options.FinalizingLabel
-	if finalizingLabel == "" {
-		finalizingLabel = "finalizing output..."
-	}
 	return &progressReporter{
-		out:             out,
-		interactive:     options.Interactive,
-		totalFrames:     max(options.TotalFrames, 0),
-		label:           label,
-		finalizingLabel: finalizingLabel,
-		now:             now,
-		nextLogPercent:  progressLogStepPercent,
-		nextLogFrame:    progressLogStepFrames,
+		out:            out,
+		interactive:    options.Interactive,
+		totalFrames:    max(options.TotalFrames, 0),
+		label:          options.Label,
+		now:            now,
+		began:          now(),
+		nextLogPercent: progressLogStepPercent,
+		nextLogFrame:   progressLogStepFrames,
 	}
 }
 
-func (p *progressReporter) Start(inputPath string, outputPath string, layout Layout) {
-	if p == nil || p.out == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fmt.Fprintf(p.out, "export: %s -> %s\n", inputPath, outputPath)
-	fmt.Fprintf(p.out, "output: %dx%d @ %.3f fps\n", layout.OutputWidth, layout.OutputHeight, layout.FPS)
-	p.writeStatusLocked(p.formatFrameStatus(0, false), true)
-}
-
-func (p *progressReporter) Frame(renderedFrames int) {
-	if p == nil || p.out == nil {
-		return
-	}
-	if renderedFrames < 0 {
-		renderedFrames = 0
-	}
+func (p *progressReporter) Start() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.interactive {
-		if !p.lastUpdate.IsZero() && p.now().Sub(p.lastUpdate) < progressUpdateInterval {
-			return
-		}
-		p.writeStatusLocked(p.formatFrameStatus(renderedFrames, false), true)
-		return
+		p.write(p.status(0))
 	}
-	if p.totalFrames <= 0 {
+}
+
+func (p *progressReporter) Frame(renderedFrames int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.interactive:
+		if p.lastUpdate.IsZero() || p.now().Sub(p.lastUpdate) >= progressUpdateInterval {
+			p.write(p.status(renderedFrames))
+		}
+	case p.totalFrames <= 0:
 		if renderedFrames >= p.nextLogFrame {
-			p.writeStatusLocked(p.formatFrameStatus(renderedFrames, false), false)
+			p.write(p.status(renderedFrames))
 			for p.nextLogFrame <= renderedFrames {
 				p.nextLogFrame += progressLogStepFrames
 			}
 		}
-		return
-	}
-	percent := p.clampedPercent(renderedFrames, false)
-	if percent >= p.nextLogPercent {
-		p.writeStatusLocked(p.formatFrameStatus(renderedFrames, false), false)
-		for p.nextLogPercent <= percent {
-			p.nextLogPercent += progressLogStepPercent
+	default:
+		if percent := p.percent(renderedFrames); percent >= p.nextLogPercent {
+			p.write(p.status(renderedFrames))
+			for p.nextLogPercent <= percent {
+				p.nextLogPercent += progressLogStepPercent
+			}
 		}
 	}
 }
 
-func (p *progressReporter) AllFramesWritten(renderedFrames int) {
-	if p == nil || p.out == nil {
-		return
-	}
+// Finalizing: all frames are with the encoder, which may need a while to finish.
+func (p *progressReporter) Finalizing(renderedFrames int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.writeStatusLocked(p.formatFrameStatus(renderedFrames, true), true)
+	if p.interactive {
+		p.write(p.label + ": all " + strconv.Itoa(renderedFrames) + " frames drawn, now the file")
+	}
 }
 
-func (p *progressReporter) Finalizing() {
-	if p == nil || p.out == nil {
-		return
-	}
+// Clear takes the line away.
+func (p *progressReporter) Clear() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.writePhaseLocked(p.finalizingLabel)
-}
-
-func (p *progressReporter) Complete(outputPath string) {
-	if p == nil || p.out == nil {
-		return
+	if p.open {
+		fmt.Fprint(p.out, clearProgressLine)
+		p.open = false
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.writePhaseLocked(fmt.Sprintf("export complete: %s", outputPath))
 }
 
-func (p *progressReporter) ErrorLine() {
-	if p == nil || p.out == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.errorLineLocked()
-}
-
-func (p *progressReporter) lineSafeWriter(out io.Writer) io.Writer {
-	if p == nil || out == nil {
-		return out
-	}
-	return progressLineSafeWriter{progress: p, out: out}
-}
-
-func (w progressLineSafeWriter) Write(data []byte) (int, error) {
-	if w.progress == nil {
-		return w.out.Write(data)
-	}
-	w.progress.mu.Lock()
-	defer w.progress.mu.Unlock()
-	w.progress.errorLineLocked()
-	return w.out.Write(data)
-}
-
-func (p *progressReporter) errorLineLocked() {
-	if p == nil || p.out == nil || !p.statusLineOpen {
-		return
-	}
-	fmt.Fprint(p.out, "\n")
-	p.statusLineOpen = false
-}
-
-func (p *progressReporter) formatFrameStatus(renderedFrames int, complete bool) string {
+func (p *progressReporter) status(renderedFrames int) string {
 	if p.totalFrames <= 0 {
-		return fmt.Sprintf("exporting %s: %d frames", p.label, renderedFrames)
+		return fmt.Sprintf("%s: %d frames", p.label, renderedFrames)
 	}
-	if complete && renderedFrames != p.totalFrames {
-		return fmt.Sprintf("exporting %s: %d frames complete", p.label, renderedFrames)
-	}
-	percent := p.clampedPercent(renderedFrames, complete)
-	displayFrames := renderedFrames
-	if complete {
-		displayFrames = p.totalFrames
-	}
-	return fmt.Sprintf("exporting %s: %d/%d frames %d%%", p.label, displayFrames, p.totalFrames, percent)
+	return fmt.Sprintf("%s: %d%%%s", p.label, p.percent(renderedFrames), p.left(renderedFrames))
 }
 
-func (p *progressReporter) clampedPercent(renderedFrames int, complete bool) int {
-	if p.totalFrames <= 0 {
-		return 0
+// left is how much longer it will take, once that can be told and is worth telling.
+func (p *progressReporter) left(renderedFrames int) string {
+	took := p.now().Sub(p.began)
+	if took < 5*time.Second || renderedFrames <= 0 || renderedFrames >= p.totalFrames {
+		return ""
 	}
-	if complete {
-		return 100
+	left := time.Duration(float64(took) / float64(renderedFrames) * float64(p.totalFrames-renderedFrames))
+	switch minutes := int(math.Round(left.Minutes())); {
+	case left < 5*time.Second:
+		return ""
+	case left < 90*time.Second:
+		return fmt.Sprintf(", %d s left", int(math.Round(left.Seconds()/5))*5)
+	case minutes < 90:
+		return fmt.Sprintf(", %d min left", minutes)
+	default:
+		return fmt.Sprintf(", %d h %d min left", minutes/60, minutes%60)
 	}
-	percent := renderedFrames * 100 / p.totalFrames
-	if percent >= 100 {
-		return 99
-	}
-	if percent < 0 {
-		return 0
-	}
-	return percent
 }
 
-func (p *progressReporter) writeStatusLocked(status string, force bool) {
-	if !force && status == p.lastStatusValue {
-		return
-	}
-	p.lastStatusValue = status
+// percent never says 100: the total is an estimate, and after the last frame comes the encoder.
+func (p *progressReporter) percent(renderedFrames int) int {
+	return min(99, max(0, renderedFrames)*100/p.totalFrames)
+}
+
+func (p *progressReporter) write(line string) {
 	p.lastUpdate = p.now()
 	if p.interactive {
-		fmt.Fprintf(p.out, "%s%s", clearProgressLine, status)
-		p.statusLineOpen = true
+		fmt.Fprint(p.out, clearProgressLine+line)
+		p.open = true
 		return
 	}
-	fmt.Fprintf(p.out, "%s\n", status)
-}
-
-func (p *progressReporter) writePhaseLocked(status string) {
-	if p.interactive && p.statusLineOpen {
-		fmt.Fprint(p.out, "\n")
-		p.statusLineOpen = false
-	}
-	fmt.Fprintf(p.out, "%s\n", status)
+	fmt.Fprintln(p.out, line)
 }
